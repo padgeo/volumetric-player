@@ -1,0 +1,3 @@
+# WebCodecs bindings in web-sys are still marked unstable.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg=web_sys_unstable_apis"]
