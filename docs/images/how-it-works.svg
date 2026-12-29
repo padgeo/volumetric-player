@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" font-family="system-ui, sans-serif" font-size="16" role="img" aria-labelledby="t">
+  <title id="t">Meshes, video and sound are packed into a clip of two files. In the browser, the mesh and the picture with the same frame number are drawn together.</title>
+  <defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 8 4 0 8z" fill="#8d8f97"/></marker></defs>
+  <rect width="960" height="400" rx="8" fill="#13151a"/>
+  <g fill="#b9b5ab" font-size="14"><text x="30" y="40">You bring</text><text x="300" y="40">One clip, two files</text><text x="620" y="40">In the browser</text></g>
+  <g fill="none" stroke="#8d8f97" stroke-width="1.5" marker-end="url(#a)">
+    <path d="M210 95H255V207H299"/><path d="M210 205H235V261H299"/><path d="M210 315H299"/>
+    <path d="M520 207H618"/><path d="M520 261H618"/><path d="M520 315H618"/>
+  </g>
+  <g fill="#23262d" stroke-width="1.5">
+    <rect x="30" y="65" width="180" height="60" rx="6" stroke="#2fa0a8"/><rect x="30" y="175" width="180" height="60" rx="6" stroke="#f6ac34"/><rect x="30" y="285" width="180" height="60" rx="6" stroke="#e58aa5"/>
+    <rect x="300" y="60" width="240" height="70" rx="6" stroke="#5d5f66"/><rect x="300" y="150" width="240" height="220" rx="6" stroke="#5d5f66"/>
+    <rect x="620" y="180" width="310" height="110" rx="6" stroke="#f0ebe0"/><rect x="620" y="300" width="310" height="60" rx="6" stroke="#e58aa5"/>
+  </g>
+  <g fill="#f0ebe0">
+    <text x="48" y="100">A mesh per frame</text><text x="48" y="210">Video</text><text x="48" y="320">Sound (optional)</text>
+    <text x="318" y="90">clip.gltf</text><text x="318" y="180">clip.mkv</text>
+    <text x="638" y="210">Match by frame number</text><text x="638" y="325">Play, and set the clock</text>
+  </g>
+  <g fill="#b9b5ab" font-size="14">
+    <text x="318" y="112">describes the scene and its limits</text>
+    <text x="638" y="236">The picture on screen decides which</text><text x="638" y="256">mesh is drawn, with WebGPU or WebGL.</text>
+    <text x="638" y="347">The picture follows the sound.</text>
+  </g>
+  <g font-size="14" fill="#13151a">
+    <rect x="318" y="192" width="202" height="30" rx="4" fill="#2fa0a8"/><text x="330" y="212">Compressed geometry</text>
+    <rect x="318" y="246" width="202" height="30" rx="4" fill="#f6ac34"/><text x="330" y="266">VP9 video</text>
+    <rect x="318" y="300" width="202" height="30" rx="4" fill="#e58aa5"/><text x="330" y="320">Opus sound</text>
+  </g>
+</svg>
