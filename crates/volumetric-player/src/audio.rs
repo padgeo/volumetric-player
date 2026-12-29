@@ -51,6 +51,8 @@ pub struct Audio {
     /// One per loop of the clip. The last one is being fed.
     runs: VecDeque<Run>,
     error: Rc<RefCell<Option<String>>>,
+    /// When the browser was last asked to go on, in the page's time.
+    woken_ms: f64,
 }
 
 impl Audio {
@@ -68,11 +70,32 @@ impl Audio {
             anchor: None,
             runs: VecDeque::new(),
             error: Rc::default(),
+            woken_ms: 0.0,
         })
     }
 
     pub fn is_running(&self) -> bool {
         self.context.state() == AudioContextState::Running
+    }
+
+    /// Asks for the sound back after the system took it, as phones do for a call or a page in the background.
+    pub fn wake(&mut self, now_ms: f64) {
+        if now_ms - self.woken_ms < 1000.0 {
+            return;
+        }
+        self.woken_ms = now_ms;
+        if let Ok(resumed) = self.context.resume() {
+            // It may be refused, for example during a call. Then the next try comes in a second.
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = JsFuture::from(resumed).await;
+            });
+        }
+    }
+
+    /// Forgets the decoders, so that the next `tick` makes new ones.
+    pub fn restart(&mut self) {
+        self.silence();
+        self.error.take();
     }
 
     /// The time of the sound that leaves the speakers now, in milliseconds. `now_ms` is `performance.now()`.

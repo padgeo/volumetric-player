@@ -20,6 +20,9 @@ const tests = [
   { name: 'chrome-own', clip: 'numbered', backend: 'auto', run: 'own' },
   { name: 'webgpu-own', clip: 'numbered', backend: 'auto', run: 'own', flags: vulkan },
   { name: 'firefox-own', clip: 'numbered', backend: 'auto', run: 'own', firefox: true },
+  { name: 'chrome-phone', clip: 'numbered', backend: 'auto', run: 'phone' },
+  { name: 'webgpu-phone', clip: 'numbered', backend: 'auto', run: 'phone', flags: vulkan },
+  { name: 'firefox-phone', clip: 'numbered', backend: 'auto', run: 'phone', firefox: true },
   // The finished folder, in a good browser and in ones that lack something.
   { name: 'chrome-site', clip: 'showcase', backend: 'auto', run: 'site' },
   { name: 'firefox-site', clip: 'showcase', backend: 'auto', run: 'site', firefox: true },

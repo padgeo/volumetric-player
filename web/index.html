@@ -41,6 +41,17 @@
   #play { min-width: 84px; }
   :focus-visible { outline: 2px solid #f6ac34; outline-offset: 2px; }
   canvas:focus-visible { outline-offset: -4px; }
+  button, #timeline { touch-action: manipulation; } /* no zooming when tapped twice */
+  /* A phone on its side: leave the height to the clip. */
+  @media (max-height: 480px) {
+    header { display: flex; flex-wrap: wrap; gap: 0 16px; align-items: baseline; padding-top: 8px; }
+    h1 { font-size: 16px; }
+    header p { margin: 0; max-width: none; font-size: 14px; }
+    #about { display: none; }
+    .timeline { padding-bottom: 0; }
+    footer { padding-bottom: 8px; }
+    button { padding: 0 12px; }
+  }
   output { margin-left: auto; color: #b9b5ab; font-variant-numeric: tabular-nums; }
 </style>
 </head>
@@ -48,7 +59,7 @@
 <main>
   <header>
     <h1>Volumetric Player</h1>
-    <p>3D video: the mesh changes every frame, and its texture is a video. <span id="hint">Drag to look around, scroll or pinch to zoom.</span></p>
+    <p><span id="about">3D video: the mesh changes every frame, and its texture is a video.</span> <span id="hint">Drag to look around, scroll or pinch to zoom.</span></p>
   </header>
   <canvas tabindex="0" role="img" aria-label="Coloured drops of liquid that merge and split. Use the arrow keys to look around, plus and minus to zoom."></canvas>
   <video loop muted playsinline controls preload="none" aria-label="Recording: coloured drops of liquid that merge and split."></video>
@@ -97,6 +108,8 @@
   const controls = ['timeline', 'play', 'sound', 'light', 'reset', 'original'].map(find);
   const [timeline, play, sound, light, reset, original] = controls;
   const [time, hint, message, openButton, showcase, files] = ['time', 'hint', 'message', 'open', 'showcase', 'files'].map(find);
+  // Touch screens have nothing to scroll with.
+  if (matchMedia('(hover: none) and (pointer: coarse)').matches) hint.textContent = 'Drag to look around, pinch to zoom.';
   const lookAround = hint.textContent;
   const stillness = matchMedia('(prefers-reduced-motion: reduce)');
   let canvas = document.querySelector('canvas');
@@ -114,7 +127,8 @@
     else showRecording();
   };
   const reason = e => String(e?.message ?? e);
-  const pixels = () => [canvas.clientWidth, canvas.clientHeight].map(n => Math.max(1, Math.round(n * devicePixelRatio)));
+  // Phones have up to 4 pixels per point. More than 2 costs a lot of drawing and is hard to see.
+  const pixels = () => [canvas.clientWidth, canvas.clientHeight].map(n => Math.max(1, Math.round(n * Math.min(devicePixelRatio, 2))));
   const refresh = () => new Promise(requestAnimationFrame);
 
   try {
@@ -128,15 +142,19 @@
     let canvasUsed = false;
     let dragging = false, resume = false, shown = '', before;
 
+    /** Puts another canvas on the page. */
+    const place = next => {
+      const focused = document.activeElement === canvas;
+      canvas.replaceWith(next);
+      canvas = next;
+      if (focused) canvas.focus();
+    };
+    const listen = shown => addOrbit(shown.canvas, shown.player, () => { shown.turning = false; });
+
     /** Puts a clip on screen in place of the one before. */
     const show = next => {
       clip?.control.abort(); // frees its player
-      if (canvas !== next.canvas) {
-        const focused = document.activeElement === canvas;
-        canvas.replaceWith(next.canvas);
-        canvas = next.canvas;
-        if (focused) canvas.focus();
-      }
+      if (canvas !== next.canvas) place(next.canvas);
       clip = next;
       const { player, own } = clip;
       [dragging, shown, before] = [false, '', undefined];
@@ -156,7 +174,7 @@
       canvas.setAttribute('aria-label', own ? clipLabel : showcaseLabel);
       // Turn slowly until someone takes over, to show that this is not a flat video.
       clip.turning = !stillness.matches;
-      addOrbit(canvas, player, () => { next.turning = false; });
+      listen(clip);
     };
 
     /** Opens a clip on the page's first canvas, or on a new one, because a canvas only works for one player. */
@@ -165,7 +183,48 @@
       canvasUsed = true;
       [fresh.width, fresh.height] = pixels();
       const { player, downloaded } = await load(fresh, source, 'auto', control.signal);
-      return { canvas: fresh, player, downloaded, own, control, sizes: [player.size] };
+      const opened = { canvas: fresh, player, downloaded, own, control, sizes: [player.size] };
+      watch(opened);
+      return opened;
+    };
+
+    /** Notices when WebGL loses its graphics. For WebGPU, `player.lost` tells. */
+    const watch = opened => opened.canvas.addEventListener('webglcontextlost', () => { opened.lost = true; });
+
+    /** Phones take the graphics away from pages in the background. This carries on with a new canvas. */
+    const repair = async broken => {
+      const { player, control: { signal } } = broken;
+      broken.repairing = true;
+      for (let tries = 1; ; tries++) {
+        const fresh = broken.canvas.cloneNode();
+        [fresh.width, fresh.height] = pixels();
+        try {
+          const screen = await player.makeScreen(fresh, 'auto');
+          if (signal.aborted) return screen.free();
+          player.setScreen(screen);
+          broken.canvas = fresh;
+          break;
+        } catch (e) {
+          if (signal.aborted) return;
+          if (tries === 3) return halt(e);
+          await new Promise(ok => setTimeout(ok, 1000)); // the system may need a moment
+        }
+      }
+      place(broken.canvas);
+      listen(broken);
+      watch(broken);
+      [broken.lost, broken.repairing] = [false, false];
+    };
+
+    /** The clip on screen cannot go on. */
+    const halt = e => {
+      const { own, control } = clip;
+      clip = undefined;
+      control.abort();
+      if (!own) return fail(e);
+      stop();
+      console.warn(e);
+      message.textContent = `“${own}” stopped: ${reason(e)}.`;
     };
 
     const openShowcase = async () => {
@@ -283,7 +342,10 @@
       play.textContent = player.paused ? toPlay : toPause;
     };
     sound.onclick = () => {
-      try { clip.player.sound = !clip.player.sound; } catch (e) { console.error(e); }
+      const { player } = clip;
+      // Without this, an iPhone's silent switch mutes the page's sound but not that of a video.
+      if (navigator.audioSession) navigator.audioSession.type = player.sound ? 'auto' : 'playback';
+      try { player.sound = !player.sound; } catch (e) { console.error(e); }
     };
     light.onclick = () => {
       clip.player.lit = !clip.player.lit;
@@ -314,7 +376,9 @@
     const tick = now => {
       requestAnimationFrame(tick);
       if (!clip) return;
-      const { player, own, control } = clip;
+      const { player } = clip;
+      if (clip.repairing) return;
+      if (clip.lost || player.lost) return void repair(clip);
       try {
         const [width, height] = pixels();
         if (canvas.width !== width || canvas.height !== height) {
@@ -329,12 +393,7 @@
         sound.disabled = !player.hasSound; // it can fail while playing
         sound.setAttribute('aria-pressed', player.sound);
       } catch (e) {
-        clip = undefined;
-        control.abort();
-        if (!own) return fail(e);
-        stop();
-        console.warn(e);
-        message.textContent = `“${own}” stopped: ${reason(e)}.`;
+        halt(e);
       }
     };
     await openShowcase();

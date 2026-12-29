@@ -47,6 +47,26 @@ const broken = {
     HTMLCanvasElement.prototype.getContext = () => null;
     Object.defineProperty(navigator, 'gpu', { value: undefined });</script>`),
   wasm: html => html.replace('<head>', '<head><script>delete window.WebAssembly</script>'),
+  // Lets a test take things away later, as phones do.
+  fragile: html => html.replace('<head>', `<head><script>
+    window.taken = { gl: [], devices: [], video: [], sound: [] };
+    const { getContext } = HTMLCanvasElement.prototype;
+    HTMLCanvasElement.prototype.getContext = function (...args) {
+      const context = getContext.apply(this, args);
+      if (context && args[0] === 'webgl2') taken.gl.push(context);
+      return context;
+    };
+    if (window.GPUAdapter) {
+      const { requestDevice } = GPUAdapter.prototype;
+      GPUAdapter.prototype.requestDevice = async function (...args) {
+        const device = await requestDevice.apply(this, args);
+        taken.devices.push(device);
+        return device;
+      };
+    }
+    const kept = (Type, list) => class extends Type { constructor(init) { super(init); this.fail = init.error; list.push(this); } };
+    window.VideoDecoder = kept(VideoDecoder, taken.video);
+    window.AudioContext = class extends AudioContext { constructor(...args) { super(...args); taken.sound.push(this); } };</script>`),
   modules: html => html.replace('type="module"', 'type="unknown"').replace(' nomodule', ''),
 };
 

@@ -66,6 +66,18 @@ impl ClipStream {
     }
 }
 
+/// A canvas that a player can draw on, from `Player.makeScreen`.
+#[wasm_bindgen]
+pub struct Screen(Renderer);
+
+/// A decoder that fails again within this time has a real problem.
+const RETRY_MS: f64 = 5000.0;
+
+/// Whether to try again after a failure at `now_ms`. Remembers it in `last`.
+fn may_retry(last: &mut Option<f64>, now_ms: f64) -> bool {
+    last.replace(now_ms).is_none_or(|before| now_ms - before > RETRY_MS)
+}
+
 /// Plays one clip on one canvas, in a loop. Call `tick` once per screen refresh.
 #[wasm_bindgen]
 pub struct Player {
@@ -97,6 +109,9 @@ pub struct Player {
     redraw: bool,
     /// The mesh on the GPU is not the one to show any more.
     reload: bool,
+    /// When the decoders last failed.
+    video_failed: Option<f64>,
+    sound_failed: Option<f64>,
 }
 
 #[wasm_bindgen]
@@ -141,7 +156,35 @@ impl Player {
             paused: false,
             redraw: false,
             reload: false,
+            video_failed: None,
+            sound_failed: None,
         })
+    }
+
+    /// Whether the graphics are gone, as can happen on phones while the page is in the background. With WebGL,
+    /// listen for `webglcontextlost` on the canvas instead. Then call `makeScreen` with a new canvas.
+    #[wasm_bindgen(getter)]
+    pub fn lost(&self) -> bool {
+        self.renderer.is_lost()
+    }
+
+    /// Prepares another canvas for `setScreen`. The player can be used meanwhile.
+    #[wasm_bindgen(js_name = makeScreen, unchecked_return_type = "Promise<Screen>")]
+    pub fn make_screen(&self, canvas: HtmlCanvasElement, backend: String) -> js_sys::Promise {
+        let extent = self.descriptor.extent;
+        wasm_bindgen_futures::future_to_promise(async move {
+            Ok(Screen(Renderer::new(canvas, &backend, &extent).await?).into())
+        })
+    }
+
+    /// Carries on with another canvas, on the same frame and from the same side.
+    #[wasm_bindgen(js_name = setScreen)]
+    pub fn set_screen(&mut self, screen: Screen) -> Result<(), JsValue> {
+        let mut renderer = screen.0;
+        renderer.take_view(&self.renderer);
+        self.renderer = renderer;
+        self.topology = None;
+        self.show_again()
     }
 
     /// Takes the next bytes of the `.mkv` file.
@@ -210,6 +253,13 @@ impl Player {
         Ok(())
     }
 
+    /// Decodes the frame on screen, or the one on its way there, once more.
+    fn show_again(&mut self) -> Result<(), JsValue> {
+        let coming = self.pending.or(self.shown).map(|p| self.frame_at(p));
+        let frame = self.queued.take().or(coming).unwrap_or(0);
+        self.start_seek(frame)
+    }
+
     /// Whether the picture on screen is not yet the one that was asked for.
     #[wasm_bindgen(getter)]
     pub fn seeking(&self) -> bool {
@@ -276,6 +326,13 @@ impl Player {
 
     /// Shows the picture that is due at `now_ms`, with its own mesh. Returns whether anything was drawn.
     pub fn tick(&mut self, now_ms: f64) -> Result<bool, JsValue> {
+        if let Some(failure) = self.decoder.failure() {
+            if !failure.reclaimed && !may_retry(&mut self.video_failed, now_ms) {
+                return Err(format!("video decoding failed: {}", failure.message).into());
+            }
+            self.decoder.restart()?;
+            self.show_again()?;
+        }
         // Only frames whose mesh has arrived too, so a decoded picture can always be shown.
         let ready = self.clip.frames_ready();
         self.decoder.feed(&self.clip.video()[..ready], self.header.frames)?;
@@ -370,6 +427,9 @@ impl Player {
 
     /// The time that the clock uses: that of the sound while there is some, or else the page's.
     fn time(&mut self, now_ms: f64) -> f64 {
+        if let Some(audio) = self.audio.as_mut().filter(|a| !a.is_running()) {
+            audio.wake(now_ms);
+        }
         let Some(audio) = self.audio.as_ref().filter(|a| a.is_running()) else {
             self.leave_sound_time(now_ms);
             return now_ms;
@@ -397,6 +457,9 @@ impl Player {
             return;
         };
         if let Err(e) = audio.tick(start, self.clip.audio(), complete) {
+            if may_retry(&mut self.sound_failed, now_ms) {
+                return audio.restart();
+            }
             web_sys::console::warn_2(&"The sound was turned off:".into(), &e);
             self.leave_sound_time(now_ms);
             self.audio = None;

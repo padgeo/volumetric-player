@@ -643,7 +643,103 @@ async function runOwn() {
 }
 
 let result;
-const runs = { own: runOwn, site: runSite, streaming: runStreaming, seeking: runSeeking, sound: runSound };
+/** What phones do to a page in the background: its graphics, video decoder and sound go away. */
+async function runPhone() {
+  const page = Object.assign(document.createElement('iframe'), { width: 720, height: 340, src: 'broken/fragile/index.html' });
+  canvas.replaceWith(page);
+  await new Promise(ok => page.onload = ok);
+  const { contentDocument: doc, contentWindow: win } = page;
+  const status = doc.querySelector('output'), find = id => doc.getElementById(id);
+  const view = () => doc.querySelector('canvas');
+  const until = async (test, what, ms = 8000) => {
+    for (const end = performance.now() + ms; !test(); await refresh()) need(performance.now() < end, `${what}: ${status.value}`);
+  };
+  const moves = async what => { const from = status.value; await until(() => status.value !== from && status.value.includes('frame'), what); };
+  /** What the page draws next. Turning the lights off and on makes it draw. */
+  const look = () => new Promise(ok => {
+    find('light').click();
+    find('light').click();
+    win.requestAnimationFrame(() => {
+      const small = Object.assign(document.createElement('canvas'), { width: 80, height: 80 }).getContext('2d');
+      small.drawImage(view(), 0, 0, 80, 80);
+      ok(small.getImageData(0, 0, 80, 80).data);
+    });
+  });
+  const difference = (a, b) => a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length;
+  const drag = () => {
+    const pointer = (type, x) => view().dispatchEvent(new win.PointerEvent(type, { pointerId: 1, clientX: x, clientY: 100, button: 0, buttons: 1, bubbles: true }));
+    pointer('pointerdown', 300); pointer('pointermove', 400); pointer('pointerup', 400);
+  };
+  const last = list => list[list.length - 1];
+  const { taken } = win;
+  const loseGraphics = async () => {
+    const old = view();
+    if (taken.devices.length) last(taken.devices).destroy();
+    else last(taken.gl).getExtension('WEBGL_lose_context').loseContext();
+    await until(() => view() !== old, 'no new canvas after the graphics were lost');
+  };
+  const loseDecoder = (name = 'QuotaExceededError') => {
+    const decoder = last(taken.video);
+    decoder.close();
+    decoder.fail(new win.DOMException('taken away by the test', name));
+  };
+  const recorded = () => doc.body.className === 'recorded';
+
+  await until(() => status.value.includes('frame') && !find('original').disabled, 'the page never started', 20_000);
+  need(view().clientHeight > 340 * 0.45, `on its side, a phone gives the clip only ${view().clientHeight} of 340 pixels`);
+  need(doc.documentElement.scrollHeight <= 340 && doc.documentElement.scrollWidth <= 720, 'the page does not fit a phone on its side');
+
+  await loseGraphics();
+  await moves('playing does not go on with new graphics');
+  // Paused, everything must look the same as before.
+  drag();
+  find('play').click();
+  await refresh();
+  const [frame, before] = [status.value, await look()];
+  need(before.some(v => v > 150), 'the clip is not visible');
+  const same = async what => {
+    // The picture has to be decoded again first.
+    let now;
+    for (const end = performance.now() + 4000; difference(before, now = await look()) > 0.1; await refresh()) {
+      need(performance.now() < end, `${what}: the picture is not the same`);
+    }
+    need(status.value === frame && find('play').textContent === 'Play', `${what}: ${frame} became ${status.value}`);
+  };
+  await same('nothing happened');
+  await loseGraphics();
+  await same('new graphics');
+  drag();
+  need(difference(before, await look()) > 0.5, 'dragging does nothing on the new canvas');
+  const decoders = taken.video.length;
+  loseDecoder();
+  await until(() => taken.video.length > decoders, 'no new decoder while paused');
+  need(status.value === frame, 'a new decoder changed the frame');
+  find('play').click();
+  await moves('playing does not go on after a pause');
+  // The browser may do this as often as it likes.
+  for (let i = 0; i < 3; i++) { loseDecoder(); await moves('playing does not go on with a new decoder'); }
+
+  if (!find('sound').disabled) {
+    find('sound').click();
+    await until(() => last(taken.sound)?.state === 'running', 'the sound does not start');
+    await last(taken.sound).suspend();
+    await moves('the clip stops with the sound');
+    await until(() => last(taken.sound).state === 'running', 'the sound does not come back', 3000);
+    await moves('the clip stops when the sound comes back');
+    need(find('sound').getAttribute('aria-pressed') === 'true', 'the sound was turned off');
+  }
+
+  // One failure of any other kind is forgiven. A video that keeps failing is not.
+  loseDecoder('EncodingError');
+  await moves('one failure stops the clip');
+  need(!recorded(), 'one failure shows the recording');
+  loseDecoder('EncodingError');
+  await until(recorded, 'a video that keeps failing is not given up');
+  readings++;
+  return { canvases: taken.devices.length || taken.gl.length, decoders: taken.video.length };
+}
+
+const runs = { phone: runPhone, own: runOwn, site: runSite, streaming: runStreaming, seeking: runSeeking, sound: runSound };
 try { result = await (runs[query.get('run')] ?? run)(); } catch (e) { result = { error: String(e.message ?? e) }; }
 Object.assign(result, { pictures: readings, wrong: mismatches.length, offsets, examples: mismatches.slice(0, 3) });
 result.ok = !result.error && readings > 0 && mismatches.length === 0;

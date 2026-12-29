@@ -36,7 +36,14 @@ struct Output {
     received: u64,
     /// Pictures before this position are only decoded because later ones build on them.
     wanted: u64,
-    error: Option<String>,
+    error: Option<Failure>,
+}
+
+/// Why the decoder stopped.
+pub struct Failure {
+    pub message: String,
+    /// The browser took the decoder away, as it may do while the page is in the background. The video is fine.
+    pub reclaimed: bool,
 }
 
 /// Decodes the clip's video in a loop, a few pictures ahead of playback.
@@ -47,8 +54,8 @@ pub struct Decoder {
     sent: u64,
     output: Rc<RefCell<Output>>,
     // The browser calls these, so they must live as long as the decoder.
-    _on_picture: Closure<dyn FnMut(VideoFrame)>,
-    _on_error: Closure<dyn FnMut(JsValue)>,
+    on_picture: Closure<dyn FnMut(VideoFrame)>,
+    on_error: Closure<dyn FnMut(JsValue)>,
 }
 
 impl Decoder {
@@ -87,20 +94,21 @@ impl Decoder {
         });
         let out = output.clone();
         let on_error = Closure::new(move |e: JsValue| {
-            let message = e.dyn_ref::<js_sys::Error>().map(|e| String::from(e.message()));
-            out.borrow_mut().error = Some(message.unwrap_or_else(|| format!("{e:?}")));
+            let error = e.dyn_ref::<js_sys::Error>();
+            out.borrow_mut().error = Some(Failure {
+                message: error.map_or_else(|| format!("{e:?}"), |e| String::from(e.message())),
+                reclaimed: error.is_some_and(|e| e.name() == "QuotaExceededError"),
+            });
         });
-        let init = VideoDecoderInit::new(on_error.as_ref().unchecked_ref(), on_picture.as_ref().unchecked_ref());
-        let decoder = VideoDecoder::new(&init)?;
-        decoder.configure(&config)?;
+        let decoder = open(&config, &on_picture, &on_error)?;
         Ok(Self {
             decoder,
             config,
             fps,
             sent: 0,
             output,
-            _on_picture: on_picture,
-            _on_error: on_error,
+            on_picture,
+            on_error,
         })
     }
 
@@ -109,9 +117,6 @@ impl Decoder {
     pub fn feed(&mut self, packets: &[VideoPacket], total: usize) -> Result<(), JsValue> {
         let (ready, received, ahead) = {
             let out = self.output.borrow();
-            if let Some(e) = &out.error {
-                return Err(format!("video decoding failed: {e}").into());
-            }
             // Hurry through pictures that will not be shown.
             let ahead = if out.received < out.wanted {
                 IN_FLIGHT as usize
@@ -137,6 +142,17 @@ impl Decoder {
             self.decoder.decode(&EncodedVideoChunk::new(&init)?)?;
             self.sent += 1;
         }
+        Ok(())
+    }
+
+    /// Why the decoder has stopped, if it has. Call `restart` to use it again.
+    pub fn failure(&self) -> Option<Failure> {
+        self.output.borrow_mut().error.take()
+    }
+
+    /// Replaces a decoder that has stopped. It needs a `seek` next.
+    pub fn restart(&mut self) -> Result<(), JsValue> {
+        self.decoder = open(&self.config, &self.on_picture, &self.on_error)?;
         Ok(())
     }
 
@@ -170,6 +186,17 @@ impl Decoder {
     pub fn next_position(&self) -> Option<u64> {
         self.output.borrow().ready.front().map(|p| p.position)
     }
+}
+
+fn open(
+    config: &VideoDecoderConfig,
+    on_picture: &Closure<dyn FnMut(VideoFrame)>,
+    on_error: &Closure<dyn FnMut(JsValue)>,
+) -> Result<VideoDecoder, JsValue> {
+    let init = VideoDecoderInit::new(on_error.as_ref().unchecked_ref(), on_picture.as_ref().unchecked_ref());
+    let decoder = VideoDecoder::new(&init)?;
+    decoder.configure(config)?;
+    Ok(decoder)
 }
 
 impl Drop for Decoder {

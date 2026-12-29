@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use volumetric_core::{Packet, Topology};
 use volumetric_format::Extent;
@@ -34,6 +37,7 @@ pub struct Renderer {
     picture: Texture,
     index_count: u32,
     error: Arc<Mutex<Option<String>>>,
+    lost: Arc<AtomicBool>,
     pub backend: Backend,
     pub camera: Camera,
     pub lit: bool,
@@ -79,6 +83,10 @@ impl Renderer {
         device.on_uncaptured_error(Arc::new(move |e: Error| {
             slot.lock().unwrap().get_or_insert(e.to_string());
         }));
+
+        let lost = Arc::new(AtomicBool::new(false));
+        let flag = lost.clone();
+        device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::Relaxed));
 
         let mut config = surface.get_default_config(&adapter, size[0].min(largest), size[1].min(largest));
         let config = config.as_mut().ok_or("this device cannot draw to the page")?;
@@ -208,7 +216,13 @@ impl Renderer {
             normals,
             picture,
             error,
+            lost,
         })
+    }
+
+    /// Whether WebGPU has lost the graphics device. For WebGL, the canvas gets a `webglcontextlost` event.
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
     }
 
     /// Matches the canvas after its size changed.
@@ -218,6 +232,13 @@ impl Renderer {
         self.config.height = height.clamp(1, largest);
         self.surface.configure(&self.device, &self.config);
         self.targets = Targets::new(&self.device, &self.config);
+        self.camera
+            .set_aspect(self.config.width as f32 / self.config.height as f32);
+    }
+
+    /// Looks at the clip as another renderer did.
+    pub fn take_view(&mut self, from: &Renderer) {
+        (self.camera, self.lit) = (from.camera, from.lit);
         self.camera
             .set_aspect(self.config.width as f32 / self.config.height as f32);
     }
