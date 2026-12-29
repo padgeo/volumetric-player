@@ -88,6 +88,8 @@ the files a web host needs into `dist/`. It uploads nothing. The folder also wor
 - sends `.wasm` files as `application/wasm`, and compresses them: 2.3 MB becomes 0.8 MB;
 - accepts a file of 28 MB. That is `original.mkv`, which is only downloaded for the **Uncompressed** button.
 
+The link preview in `web/index.html` names the full address of the public page. Change it there if you use another host.
+
 `dist/licences.txt` holds the licences of the libraries inside the player. Keep it with the rest.
 
 ### On GitHub Pages
