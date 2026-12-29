@@ -1,0 +1,25 @@
+<!doctype html><title>Test 2: meshopt in WASM</title><script type="module">
+const r = { ok: true };
+const get = async name => new Uint8Array(await (await fetch('pkg/' + name)).arrayBuffer());
+try {
+  const bytes = await get('mesh.bin'), want = new Int8Array((await get('normals.bin')).buffer);
+  const expected = JSON.parse(new TextDecoder().decode(await get('hashes.json')));
+  for (const kind of ['plain', 'simd']) {
+    const m = await import(`./pkg/${kind}/mesh.js`);
+    await m.default();
+    // Positions, UVs and indices must match the native build exactly.
+    const got = m.check(bytes).match(/[0-9a-f]{16}/g);
+    const exact = [0, 2, 3].every(i => got[i] === expected[i]);
+    // Native x86 uses an approximate square root for normals, so allow one step of 1/127.
+    const n = m.normals(bytes);
+    let worst = n.length === want.length ? 0 : 255;
+    for (let i = 0; i < n.length; i++) worst = Math.max(worst, Math.abs(n[i] - want[i]));
+    const times = [];
+    for (let i = 0; i < 15; i++) { const t = performance.now(); m.decode_only(bytes); times.push(performance.now() - t); }
+    times.sort((a, b) => a - b);
+    r[kind] = { exact, worstNormalStep: worst, msPerFrame: +(times[7] / 210).toFixed(4) };
+    r.ok &&= exact && worst <= 1;
+  }
+} catch (e) { r.ok = false; r.error = String(e.stack ?? e); }
+window.__result = r;
+</script>

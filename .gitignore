@@ -1,0 +1,11 @@
+target/
+
+# Kenney assets, and anything baked from them, must never be committed.
+# Keep demo inputs and outputs in /local/. The patterns below are a safety net.
+/local/
+*.glb
+*.fbx
+*.blend
+*.mkv
+node_modules/
+spikes/web/pkg/

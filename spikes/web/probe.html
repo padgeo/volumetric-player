@@ -1,0 +1,8 @@
+<!doctype html><title>Browser probe</title><script type="module">
+const r = { ok: false, webgpu: !!navigator.gpu };
+const a = await navigator.gpu?.requestAdapter();
+if (a) { r.ok = true; r.adapter = [a.info.vendor, a.info.architecture, a.info.description].join(' / '); r.fallback = a.info.isFallbackAdapter; }
+const v = c => VideoDecoder.isConfigSupported({ codec: c, codedWidth: 1024, codedHeight: 1024 }).then(s => s.supported);
+r.vp9 = await v('vp09.00.31.08'); r.av1 = await v('av01.0.05M.08');
+window.__result = r;
+</script>

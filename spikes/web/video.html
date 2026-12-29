@@ -1,0 +1,10 @@
+<!doctype html><title>Test 3: video frames in wgpu</title><canvas width="512" height="512"></canvas><script type="module">
+let r;
+try {
+  const { default: init, run } = await import('./pkg/video/video.js');
+  await init();
+  const file = new Uint8Array(await (await fetch('pkg/track.mkv')).arrayBuffer());
+  r = JSON.parse(await run(file, document.querySelector('canvas'), location.search === '?webgl'));
+} catch (e) { r = { ok: false, error: String(e?.stack ?? e) }; }
+window.__result = r;
+</script>
