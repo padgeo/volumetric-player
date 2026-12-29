@@ -2,6 +2,8 @@
 
 Plays 3D video in a web browser: a mesh that changes every frame, with video as its texture. Written in Rust.
 
+**[Try it in your browser](https://padgeo.dev/volumetric-player/)**
+
 A clip is a glTF file that describes the scene, and a Matroska file with VP9 video and a geometry track.
 It builds on the published MPEG timed-media extensions for glTF, plus some parts of its own.
 [docs/FORMAT.md](docs/FORMAT.md) says which is which. The format is experimental.

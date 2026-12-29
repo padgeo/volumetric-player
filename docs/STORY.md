@@ -2,6 +2,8 @@
 
 *A video you can walk around. Written in Rust, and running in the browser.*
 
+**[Try it](https://padgeo.dev/volumetric-player/)** · [Read the code](https://github.com/padgeo/volumetric-player)
+
 ![Three moments of the showcase clip: coloured drops of liquid that merge and split](images/showcase.jpg)
 
 A normal video is a stack of flat pictures. A volumetric video is a stack of 3D shapes, each with its own picture
