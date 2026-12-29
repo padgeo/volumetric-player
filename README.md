@@ -147,9 +147,12 @@ Finally the test opens the public page, tries its controls, and checks that comp
 Other tests open clips from files, among them damaged ones and ones with false sizes, and check that this makes no requests.
 The controls are also tried in the finished `dist/` folder. The test then takes away what the player needs, one thing at a time
 (WebCodecs, graphics, WebAssembly, modules), to check that the recording plays instead.
+The phone tests take away the graphics, the video decoder and the sound during playback, as phones do to pages in the
+background, and check that the clip carries on.
 
-Tested on one Linux computer so far (Chrome with WebGL and WebGPU, Firefox with WebGL). On Linux, Chrome's WebGPU
-needed extra flags, and Firefox had none. Windows, macOS and phones are untested.
+These tests have run on one Linux computer so far (Chrome with WebGL and WebGPU, Firefox with WebGL). On Linux, Chrome's
+WebGPU needed extra flags, and Firefox had none. The public page was also tried by hand on one phone, a Samsung
+Galaxy S23+ with the Brave browser. iPhones, Safari, Windows and macOS are untested.
 
 ## Licence
 
