@@ -24,6 +24,16 @@ impl Clock {
         self.start_ms = Some(now_ms - self.length_ms(position));
     }
 
+    /// Carries on with another clock, which shows `by_ms` more than the one before.
+    pub fn shift(&mut self, by_ms: f64) {
+        self.start_ms = self.start_ms.map(|t| t + by_ms);
+    }
+
+    /// The time at which position 0 was, or would have been, due.
+    pub fn start_ms(&self) -> Option<f64> {
+        self.start_ms
+    }
+
     /// Forgets the time, so that the next picture shown starts the clock again.
     pub fn stop(&mut self) {
         self.start_ms = None;
@@ -70,7 +80,10 @@ mod tests {
         );
         c.anchor(9000.0, 100);
         assert_eq!(c.due(9000.0), Some(100));
+        c.shift(-8000.0);
+        assert_eq!(c.due(1000.0), Some(100));
         c.stop();
+        c.shift(5.0);
         assert!(!c.is_running());
     }
 

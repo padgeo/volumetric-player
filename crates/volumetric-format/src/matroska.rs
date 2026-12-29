@@ -2,15 +2,17 @@ use std::io::Cursor;
 
 use matroska_demuxer::{Frame, MatroskaFile, TrackType as Kind};
 use mkv_element::{io::blocking_impl::*, prelude::*};
-use volumetric_core::{Fps, MAGIC, Packet, VERSION, check_sequence};
+use volumetric_core::{Encoder, Fps, Grid, MAGIC, Packet, VERSION, check_sequence};
 
-use crate::{Context, Error, Result, vp9};
+use crate::{AudioHeader, AudioPacket, Context, Error, Result, opus, vp9};
 
 const VIDEO_TRACK: u64 = 1;
+const AUDIO_TRACK: u64 = 2;
 const GEOMETRY_TRACK: u64 = 3;
 /// FFmpeg skips metadata tracks unless the codec ID starts with D or S.
-const GEOMETRY_CODEC: &str = "D_VOLUMETRIC/GEOMETRY";
-const VIDEO_CODEC: &str = "V_VP9";
+pub(crate) const GEOMETRY_CODEC: &str = "D_VOLUMETRIC/GEOMETRY";
+pub(crate) const AUDIO_CODEC: &str = "A_OPUS";
+pub(crate) const VIDEO_CODEC: &str = "V_VP9";
 const APP: &str = "volumetric-player";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -27,15 +29,26 @@ pub struct Clip {
     pub height: u32,
     pub video: Vec<VideoPacket>,
     pub geometry: Vec<Packet>,
+    /// Present if the clip has sound. It may be shorter than the clip, but its packets have no gaps.
+    pub audio_header: Option<AudioHeader>,
+    pub audio: Vec<AudioPacket>,
+    /// Size of all geometry packets in the file.
+    pub geometry_bytes: usize,
 }
 
 /// The video of a WebM or Matroska file, ready to be packed.
 pub struct SourceVideo {
     pub width: u32,
     pub height: u32,
-    pub has_audio: bool,
     packets: Vec<(u64, VideoPacket)>,
     track: TrackEntry,
+    audio: Option<SourceAudio>,
+}
+
+struct SourceAudio {
+    head: AudioHeader,
+    track: TrackEntry,
+    packets: Vec<AudioPacket>,
 }
 
 impl SourceVideo {
@@ -45,7 +58,7 @@ impl SourceVideo {
 }
 
 /// Some writers end text fields with zero bytes, which is legal padding.
-fn trimmed(text: &str) -> &str {
+pub(crate) fn trimmed(text: &str) -> &str {
     text.trim_end_matches('\0')
 }
 
@@ -53,13 +66,18 @@ fn size_of(track: &matroska_demuxer::TrackEntry) -> Result<(u32, u32)> {
     let v = track
         .video()
         .ok_or_else(|| Error::new("the video track has no picture size"))?;
-    let side = |n: std::num::NonZeroU64| u32::try_from(n.get()).ok().filter(|n| *n <= 16_384);
-    side(v.pixel_width())
-        .zip(side(v.pixel_height()))
-        .ok_or_else(|| Error::new("the video picture is too large"))
+    check_side(v.pixel_width().get())
+        .zip(check_side(v.pixel_height().get()))
+        .ok_or_else(|| Error::new("the video picture has an unusable size"))
 }
 
-pub fn read_source_video(bytes: &[u8]) -> Result<SourceVideo> {
+/// Accepts picture widths and heights that a player could handle.
+pub(crate) fn check_side(pixels: u64) -> Option<u32> {
+    u32::try_from(pixels).ok().filter(|n| (1..=16_384).contains(n))
+}
+
+/// Reads the video, and its sound if `sound` is set and there is any.
+pub fn read_source_video(bytes: &[u8], sound: bool) -> Result<SourceVideo> {
     let mut mkv = MatroskaFile::open(Cursor::new(bytes)).context("cannot read the video file")?;
     let videos: Vec<_> = mkv.tracks().iter().filter(|t| t.track_type() == Kind::Video).collect();
     let [video] = videos[..] else {
@@ -73,7 +91,27 @@ pub fn read_source_video(bytes: &[u8]) -> Result<SourceVideo> {
     }
     let number = video.track_number().get();
     let (width, height) = size_of(video)?;
-    let has_audio = mkv.tracks().iter().any(|t| t.track_type() == Kind::Audio);
+    let sounds = mkv.tracks().iter().filter(|t| sound && t.track_type() == Kind::Audio);
+    let sounds: Vec<_> = sounds.collect();
+    if sounds.len() > 1 {
+        return Err(Error::new(
+            "the video has several sound tracks. Keep one, or use --no-sound",
+        ));
+    }
+    let sound = match sounds.first() {
+        Some(t) if trimmed(t.codec_id()) != AUDIO_CODEC => {
+            let codec = trimmed(t.codec_id());
+            return Err(Error::new(format!(
+                "the sound must be Opus, not {codec}. Convert it, or use --no-sound"
+            )));
+        }
+        Some(t) => {
+            let head = opus::read_head(t.codec_private().unwrap_or_default())?;
+            Some((t.track_number().get(), head))
+        }
+        None => None,
+    };
+    let mut blocks = vec![];
 
     let (mut frame, mut packets) = (Frame::default(), vec![]);
     while mkv.next_frame(&mut frame).context("cannot read the video file")? {
@@ -86,6 +124,8 @@ pub fn read_source_video(bytes: &[u8]) -> Result<SourceVideo> {
                     data: std::mem::take(&mut frame.data),
                 },
             ));
+        } else if sound.is_some_and(|(number, _)| number == frame.track) {
+            blocks.push((frame.timestamp, std::mem::take(&mut frame.data)));
         }
     }
     if packets.first().and_then(|(_, p)| vp9::profile(&p.data)) != Some(0) {
@@ -93,18 +133,44 @@ pub fn read_source_video(bytes: &[u8]) -> Result<SourceVideo> {
     }
 
     // Copy the source's own description of the track, which keeps its colour settings.
-    let track = read_tracks(bytes)?
-        .track_entry
-        .into_iter()
-        .find(|t| *t.track_number == number);
-    let track = track.ok_or_else(|| Error::new("the video track has no description"))?;
+    let mut tracks = read_tracks(bytes)?.track_entry;
+    let mut describe = |number: u64| {
+        let at = tracks.iter().position(|t| *t.track_number == number);
+        at.map(|at| tracks.swap_remove(at))
+            .ok_or_else(|| Error::new("a track of the video has no description"))
+    };
+    let track = describe(number)?;
+    let audio = match sound {
+        Some((number, head)) => Some(SourceAudio {
+            head,
+            track: describe(number)?,
+            packets: continuous(packets[0].0, blocks)?,
+        }),
+        None => None,
+    };
     Ok(SourceVideo {
         width,
         height,
-        has_audio,
         packets,
         track,
+        audio,
     })
+}
+
+/// Checks that sound starts together with the video and has no gaps, because players only count samples.
+fn continuous(video_start: u64, blocks: Vec<(u64, Vec<u8>)>) -> Result<Vec<AudioPacket>> {
+    let mut out: Vec<AudioPacket> = vec![];
+    for (ms, data) in blocks {
+        let p = AudioPacket::new(out.last().map_or(0, AudioPacket::end), data)?;
+        if ms.abs_diff(video_start + p.ms()) > 10 {
+            return Err(Error::new(format!(
+                "the sound starts late or has a gap at {ms} ms. Fill it with FFmpeg's \
+                 -af aresample=async=1:first_pts=0, or use --no-sound"
+            )));
+        }
+        out.push(p);
+    }
+    Ok(out)
 }
 
 /// Finds the track list. It skips the media, so files of unknown length (streamed ones) work too.
@@ -124,7 +190,8 @@ fn read_tracks(bytes: &[u8]) -> Result<Tracks> {
 }
 
 /// Joins video and geometry. Fails unless both have exactly the same frames.
-pub fn write_clip(fps: Fps, video: &SourceVideo, geometry: &[Packet]) -> Result<Vec<u8>> {
+/// With a grid, the geometry is compressed.
+pub fn write_clip(fps: Fps, video: &SourceVideo, geometry: &[Packet], grid: Option<Grid>) -> Result<Vec<u8>> {
     check_sequence(geometry).context("bad geometry")?;
     if video.packets.len() != geometry.len() {
         let (v, g) = (video.packets.len(), geometry.len());
@@ -157,8 +224,22 @@ pub fn write_clip(fps: Fps, video: &SourceVideo, geometry: &[Packet]) -> Result<
         default_duration: Some(DefaultDuration(duration)),
         ..Default::default()
     };
+    let mut entries = vec![picture];
+    let mut sound = [].iter().peekable();
+    let mut skipped_ms = 0;
+    if let Some(audio) = &video.audio {
+        let mut track = audio.track.clone();
+        track.track_number = TrackNumber(AUDIO_TRACK);
+        track.track_uid = TrackUid(AUDIO_TRACK);
+        track.flag_lacing = FlagLacing(0);
+        entries.push(track);
+        sound = audio.packets.iter().peekable();
+        // What is heard at a given moment is stored this much later.
+        skipped_ms = (audio.head.pre_skip as u64).div_ceil(48);
+    }
+    entries.push(mesh);
     let tracks = Tracks {
-        track_entry: vec![picture, mesh],
+        track_entry: entries,
         ..Default::default()
     };
     let info = Info {
@@ -168,7 +249,9 @@ pub fn write_clip(fps: Fps, video: &SourceVideo, geometry: &[Packet]) -> Result<
         ..Default::default()
     };
 
-    // One cluster per video keyframe, with the two packets of a frame side by side.
+    // One cluster per video keyframe, with the two packets of a frame side by side. The sound that starts
+    // during a frame comes just before it, so whoever has a frame also has its sound.
+    let mut encoder = grid.map(Encoder::new);
     let mut clusters: Vec<(u64, Vec<u8>)> = vec![];
     for (n, ((_, v), g)) in video.packets.iter().zip(geometry).enumerate() {
         let ms = fps.frame_to_ms(n as u32);
@@ -177,8 +260,15 @@ pub fn write_clip(fps: Fps, video: &SourceVideo, geometry: &[Packet]) -> Result<
             clusters.push((ms, encoded(&Timestamp(ms))?));
         }
         let (start, body) = clusters.last_mut().expect("the first frame is a keyframe");
+        while let Some(p) = sound.next_if(|p| p.ms() < fps.frame_to_ms(n as u32 + 1) + skipped_ms) {
+            body.extend(block(AUDIO_TRACK, p.ms() - *start, true, &p.data)?);
+        }
         body.extend(block(VIDEO_TRACK, ms - *start, v.key, &v.data)?);
-        let packet = g.encode().context("bad geometry")?;
+        let packet = match &mut encoder {
+            Some(e) => e.encode(g),
+            None => g.encode(),
+        };
+        let packet = packet.context("bad geometry")?;
         body.extend(block(GEOMETRY_TRACK, ms - *start, g.is_keyframe(), &packet)?);
     }
     let clusters: Vec<_> = clusters
@@ -263,7 +353,7 @@ fn private_data(fps: Fps) -> Vec<u8> {
     .concat()
 }
 
-fn read_private_data(bytes: &[u8]) -> Result<Fps> {
+pub(crate) fn read_private_data(bytes: &[u8]) -> Result<Fps> {
     let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
     if bytes.len() != 16 || bytes[..4] != MAGIC {
         return Err(Error::new("the geometry track has no valid description"));
@@ -272,79 +362,4 @@ fn read_private_data(bytes: &[u8]) -> Result<Fps> {
         return Err(Error::new("the geometry track uses an unsupported version"));
     }
     Fps::new(word(8), word(12)).ok_or_else(|| Error::new("the clip has an invalid frame rate"))
-}
-
-/// Reads an untrusted clip, and checks every rule in the format notes.
-pub fn read_clip(bytes: &[u8]) -> Result<Clip> {
-    let mut mkv = MatroskaFile::open(Cursor::new(bytes)).context("cannot read the clip")?;
-    let find = |kind: Kind, codec: &str| {
-        let mut found = mkv
-            .tracks()
-            .iter()
-            .filter(|t| t.track_type() == kind && trimmed(t.codec_id()) == codec);
-        match (found.next(), found.next()) {
-            (Some(t), None) => Ok(t),
-            _ => Err(Error::new(format!("the clip needs exactly one {codec} track"))),
-        }
-    };
-    let video_track = find(Kind::Video, VIDEO_CODEC)?;
-    let geometry_track = find(Kind::Metadata, GEOMETRY_CODEC)?;
-    let (width, height) = size_of(video_track)?;
-    let fps = read_private_data(geometry_track.codec_private().unwrap_or_default())?;
-    let duration = mkv.info().duration();
-    let (video_id, geometry_id) = (video_track.track_number().get(), geometry_track.track_number().get());
-
-    let (mut frame, mut video, mut geometry) = (Frame::default(), vec![], vec![]);
-    while mkv.next_frame(&mut frame).context("cannot read the clip")? {
-        let next = if frame.track == video_id {
-            video.len()
-        } else if frame.track == geometry_id {
-            geometry.len()
-        } else {
-            continue;
-        };
-        if fps.ms_to_frame(frame.timestamp) != Some(next as u32) {
-            return Err(Error::new(format!(
-                "track {} has a gap before {} ms",
-                frame.track, frame.timestamp
-            )));
-        }
-        let key = frame.is_keyframe == Some(true);
-        if frame.track == video_id {
-            video.push(VideoPacket {
-                key,
-                data: std::mem::take(&mut frame.data),
-            });
-        } else {
-            let p = Packet::decode(&frame.data).context(&format!("geometry at {} ms", frame.timestamp))?;
-            if p.is_keyframe() != key {
-                return Err(Error::new(format!("frame {next} is marked wrongly as a keyframe")));
-            }
-            geometry.push(p);
-        }
-    }
-    check_sequence(&geometry).context("bad geometry")?;
-    if video.len() != geometry.len() {
-        return Err(Error::new(format!(
-            "the clip has {} pictures but {} meshes",
-            video.len(),
-            geometry.len()
-        )));
-    }
-    // Without this, a download that stopped between two clusters would look like a shorter clip.
-    if duration != Some(fps.frame_to_ms(video.len() as u32) as f64) {
-        return Err(Error::new(
-            "the clip is incomplete: its length does not match its stated duration",
-        ));
-    }
-    if !video[0].key || vp9::profile(&video[0].data) != Some(0) {
-        return Err(Error::new("the video does not start with an 8-bit 4:2:0 keyframe"));
-    }
-    Ok(Clip {
-        fps,
-        width,
-        height,
-        video,
-        geometry,
-    })
 }

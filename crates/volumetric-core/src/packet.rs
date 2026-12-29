@@ -6,7 +6,8 @@ pub const VERSION: u16 = 1;
 pub const HEADER_LEN: usize = 64;
 pub const MAX_VERTICES: usize = 1_000_000;
 pub const MAX_INDICES: usize = 6_000_000;
-const KEYFRAME: u16 = 1;
+pub(crate) const KEYFRAME: u16 = 1;
+pub(crate) const COMPRESSED: u16 = 2;
 
 /// Triangles and texture coordinates. Only keyframes carry them.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +42,11 @@ pub enum PacketError {
     NotFinite,
     WrongBounds,
     BadKeyframeNumber { frame: u32, keyframe: u32 },
+    BadGrid,
+    OutsideGrid,
+    UvOutOfRange,
+    Damaged,
+    KeyframeNotDecoded { frame: u32, keyframe: u32 },
 }
 
 impl fmt::Display for PacketError {
@@ -60,6 +66,13 @@ impl fmt::Display for PacketError {
             Self::WrongBounds => write!(f, "the stored bounding box does not match the geometry"),
             Self::BadKeyframeNumber { frame, keyframe } => {
                 write!(f, "frame {frame} cannot depend on keyframe {keyframe}")
+            }
+            Self::BadGrid => write!(f, "the grid for compressed positions is not usable"),
+            Self::OutsideGrid => write!(f, "a position lies outside the grid for compressed positions"),
+            Self::UvOutOfRange => write!(f, "compressed geometry needs texture coordinates from 0 to 1"),
+            Self::Damaged => write!(f, "the compressed geometry is damaged"),
+            Self::KeyframeNotDecoded { frame, keyframe } => {
+                write!(f, "frame {frame} needs compressed keyframe {keyframe} to be read first")
             }
         }
     }
@@ -82,20 +95,11 @@ impl Packet {
         b
     }
 
-    /// Applies the same rules as [`Packet::decode`], so a written packet can always be read.
+    /// Writes the packet without compression. See [`crate::Encoder`] for smaller packets.
+    /// Applies the same rules as reading, so a written packet can always be read.
     pub fn encode(&self) -> Result<Vec<u8>, PacketError> {
         self.validate()?;
-        let indices = self.topology.as_ref().map_or(0, |t| t.indices.len());
-        let mut out = Vec::with_capacity(encoded_len(self.positions.len(), indices, self.is_keyframe()));
-        out.extend(MAGIC);
-        out.extend(VERSION.to_le_bytes());
-        out.extend(if self.is_keyframe() { KEYFRAME } else { 0 }.to_le_bytes());
-        for n in [self.frame, self.keyframe, self.positions.len() as u32, indices as u32] {
-            out.extend(n.to_le_bytes());
-        }
-        let (min, max) = self.bounds();
-        put(&mut out, &[min, max]);
-        out.resize(HEADER_LEN, 0);
+        let mut out = self.header(0, [0.0; 4]);
         if let Some(t) = &self.topology {
             out.extend(t.indices.iter().flat_map(|i| i.to_le_bytes()));
             put(&mut out, &t.uvs);
@@ -105,72 +109,73 @@ impl Packet {
         Ok(out)
     }
 
-    /// Reads an untrusted packet. Sizes are checked before anything is allocated.
-    pub fn decode(bytes: &[u8]) -> Result<Self, PacketError> {
-        let Some((header, body)) = bytes.split_at_checked(HEADER_LEN) else {
-            return Err(PacketError::WrongLength {
-                expected: HEADER_LEN,
-                found: bytes.len(),
-            });
+    /// The 64 bytes that start every packet. `grid` is only used by compressed ones.
+    pub(crate) fn header(&self, flags: u16, grid: [f32; 4]) -> Vec<u8> {
+        let indices = self.topology.as_ref().map_or(0, |t| t.indices.len());
+        let size = if flags & COMPRESSED == 0 {
+            self.plain_len()
+        } else {
+            HEADER_LEN
         };
-        let u16_at = |at: usize| u16::from_le_bytes([header[at], header[at + 1]]);
-        let u32_at = |at: usize| u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
-        if header[..4] != MAGIC {
-            return Err(PacketError::BadMagic);
+        let flags = flags | if self.is_keyframe() { KEYFRAME } else { 0 };
+        let mut out = Vec::with_capacity(size);
+        out.extend(MAGIC);
+        out.extend(VERSION.to_le_bytes());
+        out.extend(flags.to_le_bytes());
+        for n in [self.frame, self.keyframe, self.positions.len() as u32, indices as u32] {
+            out.extend(n.to_le_bytes());
         }
-        if u16_at(4) != VERSION {
-            return Err(PacketError::UnsupportedVersion(u16_at(4)));
-        }
-        let flags = u16_at(6);
-        if flags & !KEYFRAME != 0 {
-            return Err(PacketError::UnknownFlags(flags));
-        }
-        if header[48..].iter().any(|b| *b != 0) {
-            return Err(PacketError::ReservedNotZero);
-        }
-        let key = flags & KEYFRAME != 0;
-        let (vertices, indices) = (u32_at(16), u32_at(20));
-        if vertices as usize > MAX_VERTICES {
-            return Err(PacketError::BadVertexCount(vertices));
-        }
-        if indices as usize > MAX_INDICES || (!key && indices != 0) {
-            return Err(PacketError::BadIndexCount(indices));
-        }
-        let (vertices, indices) = (vertices as usize, indices as usize);
-        let expected = encoded_len(vertices, indices, key);
-        if bytes.len() != expected {
+        let (min, max) = self.bounds();
+        put(&mut out, &[min, max]);
+        put(&mut out, &[grid]);
+        out
+    }
+
+    /// Reads the arrays of an uncompressed packet.
+    pub(crate) fn read_plain(header: &Header, body: &[u8]) -> Result<Self, PacketError> {
+        let (vertices, indices) = (header.vertices, header.indices);
+        let expected = encoded_len(vertices, indices, header.key);
+        if HEADER_LEN + body.len() != expected {
             return Err(PacketError::WrongLength {
                 expected,
-                found: bytes.len(),
+                found: HEADER_LEN + body.len(),
             });
         }
-
         let mut rest = body;
-        let topology = key.then(|| Topology {
+        let topology = header.key.then(|| Topology {
             indices: take(&mut rest, indices)
                 .into_iter()
                 .map(|[i]: [[u8; 4]; 1]| u32::from_le_bytes(i))
                 .collect(),
             uvs: floats(&mut rest, vertices),
         });
-        let packet = Self {
-            frame: u32_at(8),
-            keyframe: u32_at(12),
+        Ok(Self {
+            frame: header.frame,
+            keyframe: header.keyframe,
             topology,
             positions: floats(&mut rest, vertices),
             normals: floats(&mut rest, vertices),
-        };
-        packet.validate()?;
-        // The stored box is used for the camera, so it must be the real one.
-        let mut stored = &header[24..48];
-        let (min, max) = packet.bounds();
-        if floats::<3>(&mut stored, 2) != [min, max] {
-            return Err(PacketError::WrongBounds);
-        }
-        Ok(packet)
+        })
     }
 
-    fn validate(&self) -> Result<(), PacketError> {
+    /// The checks that every packet must pass after its arrays were read.
+    pub(crate) fn check_against(&self, header: &Header) -> Result<(), PacketError> {
+        self.validate()?;
+        // The stored box is used for the camera, so it must be the real one.
+        if self.bounds() == (header.min, header.max) {
+            Ok(())
+        } else {
+            Err(PacketError::WrongBounds)
+        }
+    }
+
+    /// Size of the packet without compression, in bytes.
+    pub fn plain_len(&self) -> usize {
+        let indices = self.topology.as_ref().map_or(0, |t| t.indices.len());
+        encoded_len(self.positions.len(), indices, self.is_keyframe())
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), PacketError> {
         let vertices = self.positions.len();
         if vertices == 0 || vertices > MAX_VERTICES || self.normals.len() != vertices {
             return Err(PacketError::BadVertexCount(vertices as u32));
@@ -202,6 +207,72 @@ impl Packet {
         } else {
             Err(PacketError::NotFinite)
         }
+    }
+}
+
+/// The start of an untrusted packet. The counts are within limits.
+pub(crate) struct Header {
+    pub key: bool,
+    pub frame: u32,
+    pub keyframe: u32,
+    pub vertices: usize,
+    pub indices: usize,
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    /// Present exactly when the packet is compressed.
+    pub grid: Option<[f32; 4]>,
+}
+
+impl Header {
+    /// Splits a packet into its header and the rest.
+    pub fn read(bytes: &[u8]) -> Result<(Self, &[u8]), PacketError> {
+        let Some((header, body)) = bytes.split_at_checked(HEADER_LEN) else {
+            return Err(PacketError::WrongLength {
+                expected: HEADER_LEN,
+                found: bytes.len(),
+            });
+        };
+        let u16_at = |at: usize| u16::from_le_bytes([header[at], header[at + 1]]);
+        let u32_at = |at: usize| u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
+        if header[..4] != MAGIC {
+            return Err(PacketError::BadMagic);
+        }
+        if u16_at(4) != VERSION {
+            return Err(PacketError::UnsupportedVersion(u16_at(4)));
+        }
+        let flags = u16_at(6);
+        if flags & !(KEYFRAME | COMPRESSED) != 0 {
+            return Err(PacketError::UnknownFlags(flags));
+        }
+        let (key, compressed) = (flags & KEYFRAME != 0, flags & COMPRESSED != 0);
+        if !compressed && header[48..].iter().any(|b| *b != 0) {
+            return Err(PacketError::ReservedNotZero);
+        }
+        let (vertices, indices) = (u32_at(16), u32_at(20));
+        if vertices == 0 || vertices as usize > MAX_VERTICES {
+            return Err(PacketError::BadVertexCount(vertices));
+        }
+        let indices_fit = if key {
+            indices != 0 && indices as usize <= MAX_INDICES && indices.is_multiple_of(3)
+        } else {
+            indices == 0
+        };
+        if !indices_fit {
+            return Err(PacketError::BadIndexCount(indices));
+        }
+        let float = |at: usize| f32::from_bits(u32_at(at));
+        let point = |at: usize| [float(at), float(at + 4), float(at + 8)];
+        let header = Self {
+            key,
+            frame: u32_at(8),
+            keyframe: u32_at(12),
+            vertices: vertices as usize,
+            indices: indices as usize,
+            min: point(24),
+            max: point(36),
+            grid: compressed.then(|| [float(48), float(52), float(56), float(60)]),
+        };
+        Ok((header, body))
     }
 }
 

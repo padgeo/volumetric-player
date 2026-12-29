@@ -30,47 +30,53 @@ impl fmt::Display for TopologyError {
 
 impl std::error::Error for TopologyError {}
 
-/// Checks the rules that span packets: frames run 0, 1, 2 and so on, and each one
+/// Checks the rules that span packets, one packet at a time: frames run 0, 1, 2 and so on, and each one
 /// fits the latest keyframe. After this, any frame can be drawn from two packets.
-pub fn check_sequence(packets: &[Packet]) -> Result<(), TopologyError> {
-    let mut key: Option<&Packet> = None;
-    for (expected, p) in packets.iter().enumerate() {
-        let expected = expected as u32;
+#[derive(Default)]
+pub struct SequenceCheck {
+    expected: u32,
+    /// Frame number and vertex count of the latest keyframe.
+    key: Option<(u32, usize)>,
+}
+
+impl SequenceCheck {
+    pub fn next(&mut self, p: &Packet) -> Result<(), TopologyError> {
+        let expected = self.expected;
         if p.frame != expected {
             return Err(TopologyError::WrongFrame {
                 expected,
                 found: p.frame,
             });
         }
+        let found = p.positions.len();
         if p.is_keyframe() {
-            key = Some(p);
+            self.key = Some((p.frame, found));
         }
-        let Some(k) = key else {
+        let (key, vertices) = self.key.unwrap_or((0, found));
+        if self.key.is_none() || p.keyframe != key {
             return Err(TopologyError::WrongKeyframe {
                 frame: p.frame,
-                expected: 0,
-                found: p.keyframe,
-            });
-        };
-        if p.keyframe != k.frame {
-            return Err(TopologyError::WrongKeyframe {
-                frame: p.frame,
-                expected: k.frame,
+                expected: key,
                 found: p.keyframe,
             });
         }
-        if p.positions.len() != k.positions.len() {
-            let (keyframe, found) = (k.positions.len(), p.positions.len());
+        if found != vertices {
             return Err(TopologyError::VertexCountChanged {
                 frame: p.frame,
-                keyframe,
+                keyframe: vertices,
                 found,
             });
         }
-    }
-    if key.is_none() {
-        Err(TopologyError::Empty)
-    } else {
+        self.expected += 1;
         Ok(())
     }
+}
+
+/// Runs a [`SequenceCheck`] over a whole clip.
+pub fn check_sequence(packets: &[Packet]) -> Result<(), TopologyError> {
+    if packets.is_empty() {
+        return Err(TopologyError::Empty);
+    }
+    let mut check = SequenceCheck::default();
+    packets.iter().try_for_each(|p| check.next(p))
 }

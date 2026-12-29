@@ -11,3 +11,4 @@ node_modules/
 spikes/web/pkg/
 web/pkg/
 web/clip/
+/dist/

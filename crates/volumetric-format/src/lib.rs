@@ -2,10 +2,14 @@
 
 mod descriptor;
 mod matroska;
+mod opus;
+mod stream;
 mod vp9;
 
-pub use descriptor::{ClipSummary, MediaRef, describe, parse_descriptor};
-pub use matroska::{Clip, SourceVideo, VideoPacket, read_clip, read_source_video, write_clip};
+pub use descriptor::{ClipSummary, Extent, MediaRef, describe, parse_descriptor};
+pub use matroska::{Clip, SourceVideo, VideoPacket, read_source_video, write_clip};
+pub use opus::{AudioHeader, AudioPacket, SAMPLE_RATE};
+pub use stream::{ClipHeader, ClipReader, read_clip, read_described_clip};
 
 /// What went wrong, in words meant for the person running the tool or player.
 #[derive(Debug)]

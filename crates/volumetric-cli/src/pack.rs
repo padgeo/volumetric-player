@@ -4,8 +4,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use volumetric_core::{Fps, Packet};
-use volumetric_format::{ClipSummary, describe, parse_descriptor, read_clip, read_source_video, write_clip};
+use volumetric_core::{Fps, Grid, Packet, reorder};
+use volumetric_format::{
+    Clip, ClipSummary, describe, parse_descriptor, read_clip, read_described_clip, read_source_video, write_clip,
+};
 
 use crate::obj;
 
@@ -38,11 +40,24 @@ fn sequence(folder: &Path) -> Result<Vec<PathBuf>> {
     Ok(files.into_iter().map(|(_, path)| path).collect())
 }
 
-pub fn run(meshes: &Path, video: &Path, output: &Path, fps: Fps) -> Result<()> {
+pub struct Options {
+    pub fps: Fps,
+    pub unlit: bool,
+    /// Precision of compressed positions. Without it, the geometry is stored as it is.
+    pub bits: Option<u32>,
+    pub sound: bool,
+}
+
+pub fn check_output(output: &Path) -> Result<()> {
     ensure!(
         output.extension().is_some_and(|e| e == "gltf"),
         "the output must end in .gltf"
     );
+    Ok(())
+}
+
+pub fn run(meshes: &Path, video: &Path, output: &Path, options: Options) -> Result<()> {
+    check_output(output)?;
     let mut packets: Vec<Packet> = vec![];
     let mut current = None;
     let mut keyframe = 0;
@@ -65,11 +80,18 @@ pub fn run(meshes: &Path, video: &Path, output: &Path, fps: Fps) -> Result<()> {
         });
     }
 
-    let source = read_source_video(&fs::read(video).with_context(|| format!("cannot read {}", video.display()))?)?;
-    if source.has_audio {
-        eprintln!("Note: the audio is left out. Sound comes in milestone 2.");
-    }
-    let file = write_clip(fps, &source, &packets)?;
+    let bytes = fs::read(video).with_context(|| format!("cannot read {}", video.display()))?;
+    save(packets, &bytes, output, options)
+}
+
+/// Joins meshes and a video, writes the clip's two files and describes them.
+pub fn save(mut packets: Vec<Packet>, video: &[u8], output: &Path, options: Options) -> Result<()> {
+    let source = read_source_video(video, options.sound)?;
+    let grid = options.bits.map(|bits| {
+        reorder(&mut packets);
+        Grid::fit(&packets, bits)
+    });
+    let file = write_clip(options.fps, &source, &packets, grid)?;
     // Read it back the way the player will, so a bad clip never leaves this tool.
     let clip = read_clip(&file).context("the packed clip failed its own check")?;
     let media = output.with_extension("mkv");
@@ -77,13 +99,14 @@ pub fn run(meshes: &Path, video: &Path, output: &Path, fps: Fps) -> Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .context("the output name must be valid Unicode")?;
-    let gltf = describe(name, &ClipSummary::new(&clip))?;
+    let gltf = describe(name, &ClipSummary::new(&clip), options.unlit)?;
     fs::write(&media, file).with_context(|| format!("cannot write {}", media.display()))?;
     fs::write(output, gltf).with_context(|| format!("cannot write {}", output.display()))?;
     inspect(output)
 }
 
-pub fn inspect(path: &Path) -> Result<()> {
+/// The clip that a glTF file describes, with its video codec and the size of its data file.
+pub fn open(path: &Path) -> Result<(Clip, String, usize)> {
     let text = fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
     let media = parse_descriptor(&text)?;
     let Some(name) = media.file_name() else {
@@ -91,9 +114,16 @@ pub fn inspect(path: &Path) -> Result<()> {
     };
     let mkv = path.with_file_name(name);
     let bytes = fs::read(&mkv).with_context(|| format!("cannot read {}", mkv.display()))?;
-    let clip = read_clip(&bytes).with_context(|| format!("cannot use {}", mkv.display()))?;
+    let (clip, _) =
+        read_described_clip(&bytes, media.extent).with_context(|| format!("cannot use {}", mkv.display()))?;
+    Ok((clip, media.video_codec, bytes.len()))
+}
+
+pub fn inspect(path: &Path) -> Result<()> {
+    let (clip, codec, size) = open(path)?;
     let s = ClipSummary::new(&clip);
     let seconds = s.frames as f64 / s.fps.as_f64();
+    let sound: usize = clip.audio.iter().map(|p| p.data.len()).sum();
     let video: usize = clip.video.iter().map(|p| p.data.len()).sum();
     let mbits = |bytes: usize| bytes as f64 * 8.0 / 1e6 / seconds;
     let keys = |keys: Vec<usize>| format!("{} {keys:?}", keys.len());
@@ -103,11 +133,16 @@ pub fn inspect(path: &Path) -> Result<()> {
         s.frames,
         s.fps.as_f64()
     );
-    println!("  picture          {}x{}, {}", s.width, s.height, media.video_codec);
+    println!("  picture          {}x{}, {}", s.extent.width, s.extent.height, codec);
+    match &s.audio {
+        Some(a) if a.channels == 1 => println!("  sound            Opus, mono"),
+        Some(_) => println!("  sound            Opus, stereo"),
+        None => println!("  sound            none"),
+    }
     println!(
         "  largest mesh     {} vertices, {} triangles",
-        s.max_vertices,
-        s.max_indices / 3
+        s.extent.max_vertices,
+        s.extent.max_indices / 3
     );
     println!(
         "  mesh keyframes   {}",
@@ -118,10 +153,21 @@ pub fn inspect(path: &Path) -> Result<()> {
         keys((0..s.frames).filter(|n| clip.video[*n].key).collect())
     );
     println!(
-        "  size             {:.2} MB: video {:.1} Mbit/s, geometry {:.1} Mbit/s",
-        bytes.len() as f64 / 1e6,
+        "  size             {:.2} MB: video {:.1} Mbit/s, geometry {:.1} Mbit/s, sound {:.2} Mbit/s",
+        size as f64 / 1e6,
         mbits(video),
-        mbits(bytes.len() - video)
+        mbits(clip.geometry_bytes),
+        mbits(sound)
     );
+    let plain: usize = clip.geometry.iter().map(|p| p.plain_len()).sum();
+    if clip.geometry_bytes < plain {
+        println!(
+            "  compression      geometry is {:.1} times smaller than {:.2} MB",
+            plain as f64 / clip.geometry_bytes as f64,
+            plain as f64 / 1e6
+        );
+    } else {
+        println!("  compression      none");
+    }
     Ok(())
 }

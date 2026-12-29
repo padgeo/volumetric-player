@@ -19,6 +19,8 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use volumetric_core::{Packet, Topology};
 
+use crate::{showcase, sound, video::encode_vp9};
+
 pub const FRAMES: u32 = 90;
 /// Lengths of keyframe groups. The short runs copy the pattern of a real capture.
 const GROUPS: [u32; 8] = [1, 1, 2, 3, 1, 44, 7, 31];
@@ -190,64 +192,87 @@ fn obj(p: &Packet, topology: &Topology) -> String {
     s
 }
 
-pub fn run(folder: &Path, shift_video: u32) -> Result<()> {
+pub fn numbered(folder: &Path, shift_video: u32) -> Result<()> {
+    let packets: Vec<_> = (0..FRAMES).map(mesh).collect();
+    write(folder, &packets, [SIZE, SIZE], 20, &sound::numbered(), |p, _| {
+        picture((p.frame + shift_video % FRAMES) % FRAMES)
+    })
+}
+
+pub fn showcase(folder: &Path) -> Result<()> {
+    write(
+        folder,
+        &showcase::meshes(),
+        [showcase::WIDTH, showcase::HEIGHT],
+        33,
+        &sound::showcase(),
+        showcase::picture,
+    )
+}
+
+/// Writes one OBJ file per frame, and a video of the pictures with sound. A lower `crf` gives a better, larger video.
+fn write(
+    folder: &Path,
+    packets: &[Packet],
+    size: [usize; 2],
+    crf: u32,
+    sound: &[[f32; 2]],
+    picture: impl Fn(&Packet, &Topology) -> Vec<u8> + Sync,
+) -> Result<()> {
     let meshes = folder.join("meshes");
     fs::create_dir_all(&meshes)?;
-    let mut topology = None;
-    for frame in 0..FRAMES {
-        let mut p = mesh(frame);
-        topology = p.topology.take().or(topology);
-        let text = obj(&p, topology.as_ref().expect("the first frame is a keyframe"));
-        fs::write(meshes.join(format!("{frame:04}.obj")), text)?;
+    let topology = |p: &Packet| {
+        packets[p.keyframe as usize]
+            .topology
+            .as_ref()
+            .expect("keyframes have a topology")
+    };
+    for p in packets {
+        fs::write(meshes.join(format!("{:04}.obj", p.frame)), obj(p, topology(p)))?;
     }
 
+    let wav = folder.join("sound.wav");
+    fs::write(&wav, sound::wav(sound))?;
     let video = folder.join("video.webm");
-    let size = format!("{SIZE}x{SIZE}");
-    let mut ffmpeg = Command::new("ffmpeg")
+    let size = format!("{}x{}", size[0], size[1]);
+    let mut ffmpeg = Command::new("ffmpeg");
+    ffmpeg
         .args([
             "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &size, "-r", "30", "-i", "-",
         ])
-        .args([
-            "-vf",
-            "scale=out_color_matrix=bt709:out_range=tv",
-            "-pix_fmt",
-            "yuv420p",
-        ])
-        .args([
-            "-colorspace",
-            "bt709",
-            "-color_primaries",
-            "bt709",
-            "-color_trc",
-            "bt709",
-            "-color_range",
-            "tv",
-        ])
-        .args([
-            "-c:v",
-            "libvpx-vp9",
-            "-crf",
-            "20",
-            "-b:v",
-            "0",
-            "-g",
-            "25",
-            "-row-mt",
-            "1",
-        ])
+        .arg("-i")
+        .arg(&wav)
+        .args(["-c:a", "libopus", "-b:a", "96k"]);
+    encode_vp9(&mut ffmpeg, "", crf);
+    let mut ffmpeg = ffmpeg
         .arg(&video)
         .stdin(Stdio::piped())
         .spawn()
         .context("cannot start FFmpeg. Is it installed?")?;
     let mut input = ffmpeg.stdin.take().expect("stdin is piped");
-    let sent = (0..FRAMES).try_for_each(|n| input.write_all(&picture((n + shift_video % FRAMES) % FRAMES)));
+    // Draw a few pictures at a time, on half the processors so the computer stays usable.
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
+    let sent = packets.chunks(workers).try_for_each(|chunk| {
+        let pictures: Vec<_> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = chunk.iter().map(|p| scope.spawn(|| picture(p, topology(p)))).collect();
+            jobs.into_iter()
+                .map(|j| j.join().expect("drawing a picture failed"))
+                .collect()
+        });
+        pictures.iter().try_for_each(|p| input.write_all(p))
+    });
     drop(input);
     let status = ffmpeg.wait()?;
     ensure!(status.success(), "FFmpeg failed");
     if let Err(e) = sent {
         bail!("FFmpeg stopped reading: {e}");
     }
-    println!("Wrote {FRAMES} meshes to {} and {}", meshes.display(), video.display());
+    println!(
+        "Wrote {} meshes to {} and {}",
+        packets.len(),
+        meshes.display(),
+        video.display()
+    );
     Ok(())
 }
 

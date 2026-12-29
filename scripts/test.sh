@@ -6,6 +6,6 @@ cargo fmt --check
 cargo clippy -q --workspace --all-targets -- -D warnings & jobs=($!)
 cargo clippy -q -p volumetric-player --target wasm32-unknown-unknown -- -D warnings & jobs+=($!)
 cargo test -q --workspace & jobs+=($!)
-{ cargo test -q --release --workspace && ./scripts/build-web.sh; } & jobs+=($!)
+{ cargo test -q --release --workspace && ./scripts/build-site.sh; } & jobs+=($!)
 for job in "${jobs[@]}"; do wait "$job"; done
 node scripts/test-browser.mjs

@@ -1,3 +1,8 @@
 # WebCodecs bindings in web-sys are still marked unstable.
 [target.wasm32-unknown-unknown]
 rustflags = ["--cfg=web_sys_unstable_apis"]
+
+# meshopt 0.7.0 ships cut-down C headers for WASM that lack these six functions.
+# Map them to the compiler's built-in versions. Decoding does not use any of them.
+[env]
+CFLAGS_wasm32_unknown_unknown = "-Dfloorf=__builtin_floorf -Dlog2f=__builtin_log2f -Dceilf=__builtin_ceilf -Dfrexpf=__builtin_frexpf -Dldexpf=__builtin_ldexpf -Dcosf=__builtin_cosf"

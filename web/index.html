@@ -1,49 +1,346 @@
 <!doctype html>
 <html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Volumetric Player</title>
+<meta name="description" content="3D video in the browser: a mesh that changes every frame, with video as its texture.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='6' cy='9' r='5' fill='%231f7f86'/%3E%3Ccircle cx='11.5' cy='4.5' r='3.5' fill='%23f6ac34'/%3E%3C/svg%3E">
 <style>
-  body { margin: 0; background: #13151a; color: #e8eaf0; font: 15px/1.5 system-ui, sans-serif; }
-  main { display: grid; grid-template-rows: 1fr auto; height: 100dvh; }
-  canvas { width: 100%; height: 100%; min-height: 0; display: block; }
-  footer { display: flex; gap: 16px; align-items: center; padding: 12px 16px; }
-  button { font: inherit; min-width: 80px; padding: 6px 14px; border: 1px solid #596074; border-radius: 6px; background: #252936; color: inherit; cursor: pointer; }
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #13151a; color: #f0ebe0; font: 16px/1.5 system-ui, sans-serif; }
+  main { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto auto; height: 100vh; height: 100dvh; }
+  header { padding: 20px 24px 0; }
+  h1 { margin: 0; font-size: 22px; line-height: 1.25; font-weight: 650; }
+  p { margin: 4px 0 0; max-width: 60ch; color: #b9b5ab; }
+  canvas { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+  canvas:active { cursor: grabbing; }
+  video { width: 100%; height: 100%; display: none; object-fit: contain; }
+  a { color: inherit; }
+  /* The recording takes the player's place where the player cannot run. */
+  .recorded video { display: block; }
+  .recorded canvas, .recorded .timeline, .recorded button, .recorded #message { display: none; }
+  .recorded output { margin-left: 0; }
+  #message:not(:empty) { margin: 0 24px 8px; padding: 10px 14px; border-left: 3px solid #f6ac34; background: #23262d; color: inherit; max-width: none; overflow-wrap: anywhere; }
+  #hint { overflow-wrap: anywhere; }
+  .dropping main { outline: 3px dashed #f6ac34; outline-offset: -8px; }
+  .timeline { display: flex; gap: 16px; align-items: center; padding: 0 24px 4px; }
+  .timeline span { color: #b9b5ab; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  [hidden] { display: none !important; }
+  #timeline { flex: 1; min-width: 0; height: 44px; margin: 0; background: none; appearance: none; cursor: pointer; --track: #33363e; }
+  #timeline:disabled { opacity: .5; cursor: default; }
+  #timeline::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--track); }
+  #timeline::-moz-range-track { height: 4px; border-radius: 2px; background: var(--track); }
+  #timeline::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -6px; border: 0; border-radius: 50%; background: #f0ebe0; }
+  #timeline::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: #f0ebe0; }
+  footer { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 24px 20px; }
+  button { font: inherit; min-height: 44px; padding: 0 16px; border: 1px solid #5d5f66; border-radius: 6px; background: none; color: inherit; cursor: pointer; }
+  button:hover:enabled { background: #23262d; }
   button:disabled { opacity: .5; cursor: default; }
-  output { font-variant-numeric: tabular-nums; }
+  button[aria-pressed=true], button[aria-pressed=true]:hover:enabled { background: #f0ebe0; border-color: #f0ebe0; color: #13151a; }
+  #play { min-width: 84px; }
+  :focus-visible { outline: 2px solid #f6ac34; outline-offset: 2px; }
+  canvas:focus-visible { outline-offset: -4px; }
+  output { margin-left: auto; color: #b9b5ab; font-variant-numeric: tabular-nums; }
 </style>
+</head>
+<body>
 <main>
-  <canvas aria-label="Numbered test clip"></canvas>
-  <footer><button disabled>Pause</button><output>Loading…</output></footer>
+  <header>
+    <h1>Volumetric Player</h1>
+    <p>3D video: the mesh changes every frame, and its texture is a video. <span id="hint">Drag to look around, scroll or pinch to zoom.</span></p>
+  </header>
+  <canvas tabindex="0" role="img" aria-label="Coloured drops of liquid that merge and split. Use the arrow keys to look around, plus and minus to zoom."></canvas>
+  <video loop muted playsinline controls preload="none" aria-label="Recording: coloured drops of liquid that merge and split."></video>
+  <p id="message" role="alert"></p>
+  <div class="timeline">
+    <input id="timeline" type="range" min="0" max="1" value="0" aria-label="Position" disabled>
+    <span id="time">0:00 / 0:00</span>
+  </div>
+  <footer>
+    <button id="play" disabled>Pause</button>
+    <button id="sound" aria-pressed="false" disabled>Sound</button>
+    <button id="light" aria-pressed="true" disabled>Lighting</button>
+    <button id="reset" disabled>Reset view</button>
+    <button id="original" aria-pressed="false" disabled>Uncompressed</button>
+    <button id="open" disabled>Open clip…</button>
+    <button id="showcase" hidden>Showcase</button>
+    <input id="files" type="file" multiple hidden>
+    <output aria-live="off">Loading…</output>
+  </footer>
 </main>
+<noscript>
+  <style>main { display: none; }</style>
+  <p style="padding: 24px">Volumetric Player needs JavaScript. You can <a href="clip/showcase/recording.mp4">watch a recording</a> instead.</p>
+</noscript>
+<!-- Old browsers must understand this script, so it avoids anything modern. -->
+<script>
+  function showRecording() {
+    var video = document.querySelector('video'), status = document.querySelector('output');
+    if (document.body.className === 'recorded') return;
+    document.body.className = 'recorded';
+    document.getElementById('hint').textContent = '';
+    status.textContent = 'This browser cannot run the 3D player, so this is a recording.';
+    video.onerror = function () { status.textContent = 'This browser cannot play the clip.'; };
+    video.poster = 'clip/showcase/recording.jpg';
+    video.src = 'clip/showcase/recording.mp4';
+    var still = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var playing = still ? null : video.play();
+    if (playing && playing.catch) playing.catch(function () {}); // its own controls still work
+  }
+</script>
+<script nomodule>showRecording();</script>
 <script type="module">
-  import { load } from './load.js';
-  const canvas = document.querySelector('canvas');
-  const button = document.querySelector('button');
+  const SHOWCASE = 'clip/showcase/clip.gltf';
+  const find = id => document.getElementById(id);
   const status = document.querySelector('output');
-  const fail = e => { button.disabled = true; status.value = `Cannot play: ${e.message ?? e}`; };
+  const controls = ['timeline', 'play', 'sound', 'light', 'reset', 'original'].map(find);
+  const [timeline, play, sound, light, reset, original] = controls;
+  const [time, hint, message, openButton, showcase, files] = ['time', 'hint', 'message', 'open', 'showcase', 'files'].map(find);
+  const lookAround = hint.textContent;
+  const stillness = matchMedia('(prefers-reduced-motion: reduce)');
+  let canvas = document.querySelector('canvas');
+  const showcaseLabel = canvas.getAttribute('aria-label');
+  const clipLabel = 'Your clip. Use the arrow keys to look around, plus and minus to zoom.';
+  const [toPause, toPlay] = ['Pause', 'Play'];
 
+  const stop = () => { for (const c of controls) c.disabled = true; };
+  /** The showcase cannot play. */
+  const fail = e => {
+    stop();
+    status.setAttribute('aria-live', 'assertive');
+    console.error(e);
+    if (e.interrupted) status.value = 'The download was interrupted. Reload the page to try again.';
+    else showRecording();
+  };
+  const reason = e => String(e?.message ?? e);
   const pixels = () => [canvas.clientWidth, canvas.clientHeight].map(n => Math.max(1, Math.round(n * devicePixelRatio)));
+  const refresh = () => new Promise(requestAnimationFrame);
+
   try {
-    [canvas.width, canvas.height] = pixels();
-    const player = await load(canvas, 'clip/numbered/clip.gltf');
-    button.disabled = false;
-    button.onclick = () => {
-      player.paused ? player.play() : player.pause();
-      button.textContent = player.paused ? 'Play' : 'Pause';
+    const [{ addOriginal, load }, { addOrbit }, { addDrop, pair }] =
+      await Promise.all([import('./load.js'), import('./orbit.js'), import('./files.js')]);
+
+    /** The clip on screen: its player, what stops it, whether it is a visitor's, and what belongs to its display. */
+    let clip;
+    /** Stops the clip that is still being opened, if any. */
+    let opening;
+    let canvasUsed = false;
+    let dragging = false, resume = false, shown = '', before;
+
+    /** Puts a clip on screen in place of the one before. */
+    const show = next => {
+      clip?.control.abort(); // frees its player
+      if (canvas !== next.canvas) {
+        const focused = document.activeElement === canvas;
+        canvas.replaceWith(next.canvas);
+        canvas = next.canvas;
+        if (focused) canvas.focus();
+      }
+      clip = next;
+      const { player, own } = clip;
+      [dragging, shown, before] = [false, '', undefined];
+      timeline.max = Math.max(1, player.frameCount - 1);
+      timeline.value = 0;
+      play.textContent = toPause;
+      light.setAttribute('aria-pressed', player.lit);
+      for (const c of [timeline, play, light, reset]) c.disabled = false;
+      timeline.disabled = player.frameCount < 2;
+      sound.hidden = !player.hasSound;
+      original.textContent = 'Uncompressed';
+      original.setAttribute('aria-pressed', false);
+      original.disabled = true;
+      original.hidden = Boolean(own);
+      showcase.hidden = !own;
+      hint.textContent = own ? `Playing “${own}” from your computer. Nothing is uploaded.` : lookAround;
+      canvas.setAttribute('aria-label', own ? clipLabel : showcaseLabel);
+      // Turn slowly until someone takes over, to show that this is not a flat video.
+      clip.turning = !stillness.matches;
+      addOrbit(canvas, player, () => { next.turning = false; });
     };
+
+    /** Opens a clip on the page's first canvas, or on a new one, because a canvas only works for one player. */
+    const prepare = async (source, own, control) => {
+      const fresh = canvasUsed ? canvas.cloneNode() : canvas;
+      canvasUsed = true;
+      [fresh.width, fresh.height] = pixels();
+      const { player, downloaded } = await load(fresh, source, 'auto', control.signal);
+      return { canvas: fresh, player, downloaded, own, control, sizes: [player.size] };
+    };
+
+    const openShowcase = async () => {
+      opening?.abort();
+      const control = opening = new AbortController();
+      const next = await prepare(SHOWCASE, null, control);
+      show(next);
+      opening = undefined;
+      // Not while the clip itself is downloading, because the two would slow each other down.
+      next.downloaded.then(() => { if (clip === next) original.disabled = false; }, e => {
+        if (clip === next) { control.abort(); clip = undefined; fail(e); }
+      });
+    };
+
+    /** Reads all of a visitor's clip and draws its first picture before showing it, so a bad file changes nothing. */
+    const openFiles = async source => {
+      opening?.abort();
+      const control = opening = new AbortController();
+      const { signal } = control;
+      message.textContent = `Opening “${source.gltf.name}”…`;
+      try {
+        const next = await prepare(source, source.gltf.name, control);
+        const { player } = next;
+        await next.downloaded;
+        signal.throwIfAborted();
+        for (let ticks = 0; player.frame === undefined; ticks++) {
+          if (ticks > 1200) throw new Error('its video gives no pictures');
+          player.tick(await refresh());
+          signal.throwIfAborted();
+        }
+        message.textContent = '';
+        show(next);
+      } catch (e) {
+        if (signal.aborted) return; // something else was opened meanwhile
+        control.abort();
+        console.warn(e);
+        message.textContent = `Cannot open “${source.gltf.name}”: ${reason(e)}.`;
+      }
+      if (opening === control) opening = undefined;
+    };
+
+    let kept = [];
+    /** Counts what was chosen. Looking into files takes time, and only the newest choice may go on after that. */
+    let choice = 0;
+    const choose = async chosen => {
+      if (!chosen.length || document.body.className === 'recorded') return;
+      const mine = ++choice;
+      const { gltf, media, problem, keep = [] } = await pair(chosen, kept);
+      if (mine !== choice) return;
+      kept = keep;
+      if (problem) message.textContent = problem;
+      else await openFiles({ gltf, media });
+    };
+    openButton.onclick = () => files.click();
+    files.onchange = () => {
+      const chosen = [...files.files];
+      files.value = ''; // so that choosing the same files again counts as a change
+      choose(chosen);
+    };
+    addDrop(over => document.body.classList.toggle('dropping', over), choose);
+    showcase.onclick = async () => {
+      message.textContent = '';
+      kept = [];
+      choice++;
+      openButton.focus(); // this button is about to go
+      try {
+        await openShowcase();
+      } catch (e) {
+        if (e.name !== 'AbortError') message.textContent = `Cannot open the showcase: ${reason(e)}.`;
+      }
+    };
+
+    const inUnits = bytes => bytes < 1e6 ? `${Math.ceil(bytes / 1e3)} kB` : `${(bytes / 1e6).toFixed(1)} MB`;
+    const showStatus = () => {
+      const { player, sizes } = clip;
+      if (player.buffering) {
+        status.value = `Loading, ${Math.floor(player.downloaded * 100)}% of ${inUnits(player.size)}`;
+        return;
+      }
+      if (player.frame === undefined) return;
+      status.value = `${inUnits(sizes[+player.original])}, frame ${player.frame + 1} of ${player.frameCount}`;
+    };
+    const clock = seconds => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+    /** Shows the position, how much has been played and how much has arrived. */
+    const showPosition = () => {
+      const { player } = clip;
+      if (!dragging && !player.seeking && player.frame !== undefined) timeline.value = player.frame;
+      const at = Number(timeline.value), arrived = player.framesReady, last = Number(timeline.max);
+      if (shown === (shown = `${at} ${arrived}`)) return;
+      const [now, end] = [at, player.frameCount].map(frame => clock(frame / player.fps));
+      time.textContent = `${now} / ${end}`;
+      timeline.setAttribute('aria-valuetext', `${now} of ${end}`);
+      // The knob's middle stays half its width away from both ends.
+      const place = part => `calc(8px + ${part} * (100% - 16px))`;
+      const [played, ready] = [place(at / last), arrived >= player.frameCount ? '100%' : place(arrived / last)];
+      timeline.style.setProperty('--track', `linear-gradient(to right, #f0ebe0 ${played}, #777981 ${played} ${ready}, #33363e ${ready})`);
+    };
+    timeline.oninput = () => {
+      const { player } = clip;
+      if (!dragging) {
+        [dragging, resume] = [true, !player.paused];
+        player.pause();
+      }
+      player.seek(Number(timeline.value));
+    };
+    // `change` alone is not enough: it does not come if the knob ends where it started.
+    for (const end of ['change', 'pointerup', 'pointercancel', 'blur']) timeline.addEventListener(end, () => {
+      if (dragging && resume) clip.player.play();
+      dragging = false;
+    });
+
+    play.onclick = () => {
+      const { player } = clip;
+      player.paused ? player.play() : player.pause();
+      play.textContent = player.paused ? toPlay : toPause;
+    };
+    sound.onclick = () => {
+      try { clip.player.sound = !clip.player.sound; } catch (e) { console.error(e); }
+    };
+    light.onclick = () => {
+      clip.player.lit = !clip.player.lit;
+      light.setAttribute('aria-pressed', clip.player.lit);
+    };
+    reset.onclick = () => { clip.turning = false; clip.player.resetView(); };
+    // The same clip without compression, on the same frame and from the same side. Only downloaded if asked for.
+    original.onclick = async () => {
+      const { player, sizes, control: { signal } } = clip;
+      try {
+        if (!sizes[1]) {
+          original.disabled = true;
+          sizes[1] = await addOriginal(player, 'clip/showcase/original.gltf', received => {
+            if (!signal.aborted) original.textContent = `Loading ${Math.round(received / 1e6)} MB`;
+          }, signal);
+          original.textContent = 'Uncompressed';
+          original.disabled = false;
+        }
+        player.original = !player.original;
+        original.setAttribute('aria-pressed', player.original);
+      } catch (e) {
+        if (signal.aborted) return; // another clip is on screen now
+        console.error(e);
+        original.textContent = 'Uncompressed copy unavailable';
+      }
+    };
+
     const tick = now => {
+      requestAnimationFrame(tick);
+      if (!clip) return;
+      const { player, own, control } = clip;
       try {
         const [width, height] = pixels();
         if (canvas.width !== width || canvas.height !== height) {
           [canvas.width, canvas.height] = [width, height];
           player.resize(width, height);
         }
-        if (player.tick(now)) status.value = `Frame ${player.frame} of ${player.frameCount} · ${player.backend}`;
-      } catch (e) { return fail(e); }
-      requestAnimationFrame(tick);
+        if (clip.turning && !player.paused && before) player.orbit(Math.min(now - before, 100) * 0.00015, 0);
+        before = now;
+        player.tick(now);
+        showStatus();
+        showPosition();
+        sound.disabled = !player.hasSound; // it can fail while playing
+        sound.setAttribute('aria-pressed', player.sound);
+      } catch (e) {
+        clip = undefined;
+        control.abort();
+        if (!own) return fail(e);
+        stop();
+        console.warn(e);
+        message.textContent = `“${own}” stopped: ${reason(e)}.`;
+      }
     };
+    await openShowcase();
+    openButton.disabled = false;
     requestAnimationFrame(tick);
   } catch (e) { fail(e); }
 </script>
+</body>
 </html>

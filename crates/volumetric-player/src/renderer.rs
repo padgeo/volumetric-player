@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use volumetric_core::{Packet, Topology};
-use volumetric_format::ClipSummary;
+use volumetric_format::Extent;
 use wasm_bindgen::JsValue;
 use web_sys::{HtmlCanvasElement, VideoFrame};
 use wgpu::*;
@@ -9,6 +9,7 @@ use wgpu::*;
 use crate::camera::Camera;
 
 const DEPTH: TextureFormat = TextureFormat::Depth24Plus;
+const SAMPLES: u32 = 4;
 const BACKGROUND: Color = Color {
     r: 0.075,
     g: 0.082,
@@ -24,17 +25,18 @@ pub struct Renderer {
     config: SurfaceConfiguration,
     pipeline: RenderPipeline,
     bindings: BindGroup,
-    depth: TextureView,
-    camera: Camera,
-    camera_buffer: Buffer,
+    targets: Targets,
+    scene: Buffer,
     indices: Buffer,
     uvs: Buffer,
     positions: Buffer,
+    normals: Buffer,
     picture: Texture,
     index_count: u32,
-    bounds: ([f32; 3], [f32; 3]),
     error: Arc<Mutex<Option<String>>>,
     pub backend: Backend,
+    pub camera: Camera,
+    pub lit: bool,
 }
 
 fn failed(what: &str) -> impl Fn(&dyn std::fmt::Display) -> JsValue {
@@ -43,7 +45,7 @@ fn failed(what: &str) -> impl Fn(&dyn std::fmt::Display) -> JsValue {
 
 impl Renderer {
     /// `backend` is `webgpu`, `webgl`, or `auto` to prefer WebGPU where it works.
-    pub async fn new(canvas: HtmlCanvasElement, backend: &str, clip: &ClipSummary) -> Result<Self, JsValue> {
+    pub async fn new(canvas: HtmlCanvasElement, backend: &str, clip: &Extent) -> Result<Self, JsValue> {
         let size = [canvas.width().max(1), canvas.height().max(1)];
         let mut descriptor = InstanceDescriptor::new_without_display_handle();
         descriptor.backends = match backend {
@@ -97,7 +99,8 @@ impl Renderer {
         let indices = buffer("indices", clip.max_indices * 4, BufferUsages::INDEX);
         let uvs = buffer("uvs", clip.max_vertices * 8, BufferUsages::VERTEX);
         let positions = buffer("positions", clip.max_vertices * 12, BufferUsages::VERTEX);
-        let camera_buffer = buffer("camera", 64, BufferUsages::UNIFORM);
+        let normals = buffer("normals", clip.max_vertices * 12, BufferUsages::VERTEX);
+        let scene = buffer("scene", 80, BufferUsages::UNIFORM);
         let picture = device.create_texture(&TextureDescriptor {
             label: Some("picture"),
             size: Extent3d {
@@ -125,6 +128,7 @@ impl Renderer {
         };
         let position = vertex_attr_array![0 => Float32x3];
         let uv = vertex_attr_array![1 => Float32x2];
+        let normal = vertex_attr_array![2 => Float32x3];
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("clip"),
             layout: None,
@@ -132,7 +136,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vertex"),
                 compilation_options: Default::default(),
-                buffers: &[layout(12, &position), layout(8, &uv)],
+                buffers: &[layout(12, &position), layout(8, &uv), layout(12, &normal)],
             },
             // Both sides are drawn, as the glTF material says.
             primitive: PrimitiveState::default(),
@@ -143,7 +147,10 @@ impl Renderer {
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
-            multisample: Default::default(),
+            multisample: MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
             fragment: Some(FragmentState {
                 module: &shader,
                 entry_point: Some("fragment"),
@@ -165,7 +172,7 @@ impl Renderer {
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: camera_buffer.as_entire_binding(),
+                    resource: scene.as_entire_binding(),
                 },
                 BindGroupEntry {
                     binding: 1,
@@ -177,10 +184,14 @@ impl Renderer {
                 },
             ],
         });
-        let bounds = (clip.min, clip.max);
-        let renderer = Self {
-            depth: depth_view(&device, &config),
-            camera: Camera::fit(clip.min, clip.max, config.width as f32 / config.height as f32),
+        Ok(Self {
+            targets: Targets::new(&device, &config),
+            camera: Camera::new(
+                clip.min,
+                clip.max,
+                clip.radius,
+                config.width as f32 / config.height as f32,
+            ),
             backend: adapter.get_info().backend,
             index_count: 0,
             device,
@@ -189,24 +200,15 @@ impl Renderer {
             config,
             pipeline,
             bindings,
-            camera_buffer,
+            scene,
+            lit: false,
             indices,
             uvs,
             positions,
+            normals,
             picture,
-            bounds,
             error,
-        };
-        renderer.queue.write_buffer(
-            &renderer.camera_buffer,
-            0,
-            bytemuck::cast_slice(&renderer.camera.matrix()),
-        );
-        Ok(renderer)
-    }
-
-    pub fn camera(&self) -> Camera {
-        self.camera
+        })
     }
 
     /// Matches the canvas after its size changed.
@@ -215,11 +217,9 @@ impl Renderer {
         self.config.width = width.clamp(1, largest);
         self.config.height = height.clamp(1, largest);
         self.surface.configure(&self.device, &self.config);
-        self.depth = depth_view(&self.device, &self.config);
-        let (min, max) = self.bounds;
-        self.camera = Camera::fit(min, max, self.config.width as f32 / self.config.height as f32);
-        self.queue
-            .write_buffer(&self.camera_buffer, 0, bytemuck::cast_slice(&self.camera.matrix()));
+        self.targets = Targets::new(&self.device, &self.config);
+        self.camera
+            .set_aspect(self.config.width as f32 / self.config.height as f32);
     }
 
     pub fn set_topology(&mut self, t: &Topology) {
@@ -229,9 +229,11 @@ impl Renderer {
         self.index_count = t.indices.len() as u32;
     }
 
-    pub fn set_positions(&mut self, p: &Packet) {
+    pub fn set_shape(&mut self, p: &Packet) {
         self.queue
             .write_buffer(&self.positions, 0, bytemuck::cast_slice(&p.positions));
+        self.queue
+            .write_buffer(&self.normals, 0, bytemuck::cast_slice(&p.normals));
     }
 
     /// Copies the picture to the GPU. `frame` must stay open until the next [`Renderer::draw`] returns.
@@ -255,6 +257,11 @@ impl Renderer {
     }
 
     pub fn draw(&mut self) -> Result<(), JsValue> {
+        let ([x, y, z], lit) = (self.camera.eye(), if self.lit { 1.0 } else { 0.0 });
+        self.queue
+            .write_buffer(&self.scene, 0, bytemuck::cast_slice(&self.camera.matrix()));
+        self.queue
+            .write_buffer(&self.scene, 64, bytemuck::cast_slice(&[x, y, z, lit]));
         let mut attempt = self.surface.get_current_texture();
         if matches!(attempt, CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost) {
             self.surface.configure(&self.device, &self.config);
@@ -271,16 +278,16 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("clip"),
                 color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &view,
+                    view: &self.targets.colour,
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target: Some(&view),
                     ops: Operations {
                         load: LoadOp::Clear(BACKGROUND),
-                        store: StoreOp::Store,
+                        store: StoreOp::Discard,
                     },
                 })],
                 depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                    view: &self.depth,
+                    view: &self.targets.depth,
                     depth_ops: Some(Operations {
                         load: LoadOp::Clear(1.0),
                         store: StoreOp::Discard,
@@ -293,6 +300,7 @@ impl Renderer {
             pass.set_bind_group(0, &self.bindings, &[]);
             pass.set_vertex_buffer(0, self.positions.slice(..));
             pass.set_vertex_buffer(1, self.uvs.slice(..));
+            pass.set_vertex_buffer(2, self.normals.slice(..));
             pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
             pass.draw_indexed(0..self.index_count, 0, 0..1);
         }
@@ -309,21 +317,36 @@ impl Renderer {
     }
 }
 
-fn depth_view(device: &Device, config: &SurfaceConfiguration) -> TextureView {
-    let texture = device.create_texture(&TextureDescriptor {
-        label: Some("depth"),
-        size: Extent3d {
-            width: config.width,
-            height: config.height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: DEPTH,
-        usage: TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    texture.create_view(&Default::default())
+/// What a frame is drawn on before it reaches the page.
+struct Targets {
+    /// Several samples per pixel, for smooth edges.
+    colour: TextureView,
+    depth: TextureView,
+}
+
+impl Targets {
+    fn new(device: &Device, config: &SurfaceConfiguration) -> Self {
+        let view = |label, format| {
+            let texture = device.create_texture(&TextureDescriptor {
+                label: Some(label),
+                size: Extent3d {
+                    width: config.width,
+                    height: config.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: SAMPLES,
+                dimension: TextureDimension::D2,
+                format,
+                usage: TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            texture.create_view(&Default::default())
+        };
+        Self {
+            colour: view("colour", config.format),
+            depth: view("depth", DEPTH),
+        }
+    }
 }

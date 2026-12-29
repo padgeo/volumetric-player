@@ -13,7 +13,7 @@ use web_sys::{
 use crate::clock::{position_to_us, us_to_position};
 
 /// Pictures to keep ready. Browsers own only a few, so holding many can stall the decoder.
-const AHEAD: usize = 6;
+pub const AHEAD: usize = 6;
 /// Limit on packets inside the decoder, which may hold some back before its first picture.
 const IN_FLIGHT: u64 = 16;
 
@@ -32,14 +32,17 @@ impl Drop for Picture {
 #[derive(Default)]
 struct Output {
     ready: VecDeque<Picture>,
+    /// Position after the last picture that came back.
     received: u64,
+    /// Pictures before this position are only decoded because later ones build on them.
+    wanted: u64,
     error: Option<String>,
 }
 
 /// Decodes the clip's video in a loop, a few pictures ahead of playback.
 pub struct Decoder {
     decoder: VideoDecoder,
-    packets: Vec<VideoPacket>,
+    config: VideoDecoderConfig,
     fps: Fps,
     sent: u64,
     output: Rc<RefCell<Output>>,
@@ -50,13 +53,7 @@ pub struct Decoder {
 
 impl Decoder {
     /// `prefer_software` is only a preference. Where there is no software decoder, the browser picks.
-    pub async fn new(
-        codec: &str,
-        size: [u32; 2],
-        fps: Fps,
-        packets: Vec<VideoPacket>,
-        prefer_software: bool,
-    ) -> Result<Self, JsValue> {
+    pub async fn new(codec: &str, size: [u32; 2], fps: Fps, prefer_software: bool) -> Result<Self, JsValue> {
         let config = VideoDecoderConfig::new(codec);
         config.set_coded_width(size[0]);
         config.set_coded_height(size[1]);
@@ -79,8 +76,14 @@ impl Decoder {
         let on_picture = Closure::new(move |frame: VideoFrame| {
             let position = us_to_position(frame.timestamp(), fps);
             let mut out = out.borrow_mut();
-            out.received += 1;
-            out.ready.push_back(Picture { position, frame });
+            let picture = Picture { position, frame };
+            if position < out.received {
+                return; // from before a jump
+            }
+            out.received = position + 1;
+            if position >= out.wanted {
+                out.ready.push_back(picture);
+            }
         });
         let out = output.clone();
         let on_error = Closure::new(move |e: JsValue| {
@@ -92,7 +95,7 @@ impl Decoder {
         decoder.configure(&config)?;
         Ok(Self {
             decoder,
-            packets,
+            config,
             fps,
             sent: 0,
             output,
@@ -101,17 +104,28 @@ impl Decoder {
         })
     }
 
-    /// Sends more packets if there is room. The clip starts with a keyframe, so looping needs no reset.
-    pub fn feed(&mut self) -> Result<(), JsValue> {
-        let (ready, received) = {
+    /// Sends more packets if there is room and they have arrived. `packets` is the start of a clip of `total`
+    /// frames. The clip starts with a keyframe, so looping needs no reset.
+    pub fn feed(&mut self, packets: &[VideoPacket], total: usize) -> Result<(), JsValue> {
+        let (ready, received, ahead) = {
             let out = self.output.borrow();
             if let Some(e) = &out.error {
                 return Err(format!("video decoding failed: {e}").into());
             }
-            (out.ready.len(), out.received)
+            // Hurry through pictures that will not be shown.
+            let ahead = if out.received < out.wanted {
+                IN_FLIGHT as usize
+            } else {
+                AHEAD
+            };
+            (out.ready.len(), out.received, ahead)
         };
-        while ready + (self.decoder.decode_queue_size() as usize) < AHEAD && self.sent - received < IN_FLIGHT {
-            let packet = &self.packets[(self.sent % self.packets.len() as u64) as usize];
+        while ready + (self.decoder.decode_queue_size() as usize) < ahead
+            && self.sent.saturating_sub(received) < IN_FLIGHT
+        {
+            let Some(packet) = packets.get((self.sent % total as u64) as usize) else {
+                break; // still downloading
+            };
             let kind = if packet.key {
                 EncodedVideoChunkType::Key
             } else {
@@ -123,6 +137,23 @@ impl Decoder {
             self.decoder.decode(&EncodedVideoChunk::new(&init)?)?;
             self.sent += 1;
         }
+        Ok(())
+    }
+
+    /// Position after the last packet that went into the decoder.
+    pub fn sent(&self) -> u64 {
+        self.sent
+    }
+
+    /// Jumps to the picture at `position`, decoding from the video keyframe at `key`.
+    /// Both must be later than every position so far, so that old pictures cannot be mistaken for new ones.
+    pub fn seek(&mut self, key: u64, position: u64) -> Result<(), JsValue> {
+        self.decoder.reset()?;
+        self.decoder.configure(&self.config)?;
+        self.sent = key;
+        let mut out = self.output.borrow_mut();
+        out.ready.clear();
+        (out.received, out.wanted) = (key, position);
         Ok(())
     }
 

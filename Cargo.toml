@@ -12,3 +12,19 @@ publish = false
 [workspace.dependencies]
 volumetric-core = { path = "crates/volumetric-core" }
 volumetric-format = { path = "crates/volumetric-format" }
+
+# Generating clips is slow without this, even in tests.
+[profile.dev.package.volumetric-cli]
+opt-level = 2
+
+# For the browser player, where every byte is downloaded.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+
+# Reading meshes happens for every frame, so there speed matters more.
+[profile.web.package]
+meshopt.opt-level = 3
+volumetric-core.opt-level = 3
