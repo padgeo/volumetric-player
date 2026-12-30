@@ -164,6 +164,18 @@ pub struct Animation {
     channels: Vec<Channel>,
 }
 
+impl Animation {
+    /// Leaves everything where it is.
+    pub fn none() -> Self {
+        Self {
+            name: String::new(),
+            start: 0.0,
+            seconds: 0.0,
+            channels: vec![],
+        }
+    }
+}
+
 /// Where all vertices are at one moment.
 pub struct Shape {
     pub positions: Vec<[f32; 3]>,

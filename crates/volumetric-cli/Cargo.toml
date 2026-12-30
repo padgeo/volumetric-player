@@ -13,8 +13,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
-glam = "0.34.4"
-gltf = { version = "1", default-features = false, features = ["utils", "names", "KHR_texture_transform", "KHR_materials_unlit"] }
+volumetric-bake.workspace = true
 volumetric-core.workspace = true
 volumetric-format.workspace = true
 

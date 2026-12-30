@@ -10,12 +10,14 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+volumetric-bake = { path = "crates/volumetric-bake" }
 volumetric-core = { path = "crates/volumetric-core" }
 volumetric-format = { path = "crates/volumetric-format" }
 
 # Generating clips is slow without this, even in tests.
-[profile.dev.package.volumetric-cli]
-opt-level = 2
+[profile.dev.package]
+volumetric-bake.opt-level = 2
+volumetric-cli.opt-level = 2
 
 # For the browser player, where every byte is downloaded.
 [profile.web]
@@ -28,3 +30,4 @@ codegen-units = 1
 [profile.web.package]
 meshopt.opt-level = 3
 volumetric-core.opt-level = 3
+volumetric-bake.opt-level = 3

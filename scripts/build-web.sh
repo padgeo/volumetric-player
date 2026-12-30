@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the player into web/pkg/ and its clips into web/clip/.
+# Builds the player and the model converter into web/pkg/ and its clips into web/clip/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -9,10 +9,12 @@ if [[ "$("$bindgen" --version 2>/dev/null)" != "wasm-bindgen 0.2.131" ]]; then
   exit 1
 fi
 
-cargo build --profile web -p volumetric-player --target wasm32-unknown-unknown
+cargo build --profile web -p volumetric-player -p volumetric-bake --target wasm32-unknown-unknown
 cargo build --release -p volumetric-cli
-"$bindgen" --target web --remove-name-section --remove-producers-section --out-dir web/pkg \
-  target/wasm32-unknown-unknown/web/volumetric_player.wasm
+for module in volumetric_player volumetric_bake; do
+  "$bindgen" --target web --remove-name-section --remove-producers-section --out-dir web/pkg \
+    "target/wasm32-unknown-unknown/web/$module.wasm"
+done
 
 # Clips only change when the tool that makes them does.
 current() { [[ $1 -nt target/release/volumetric && $1 -nt scripts/build-web.sh ]]; }

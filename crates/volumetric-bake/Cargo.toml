@@ -1,0 +1,21 @@
+[package]
+name = "volumetric-bake"
+description = "Turns animated GLB models into volumetric clips, for the command line and for web pages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow = "1"
+glam = "0.34.4"
+gltf = { version = "1", default-features = false, features = ["utils", "names", "KHR_texture_transform", "KHR_materials_unlit"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+volumetric-core.workspace = true
+volumetric-format.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.131"

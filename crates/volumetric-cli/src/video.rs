@@ -6,10 +6,8 @@ use std::{
     process::{Command, Stdio},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use volumetric_core::Fps;
-
-use crate::atlas::Image;
 
 /// Turns RGB into the colours that the player expects, and encodes VP9. A lower `crf` gives a better, larger video.
 /// `filter` runs first, and needs a comma at its end.
@@ -50,55 +48,4 @@ pub fn still(rgb: &[u8], side: usize, frames: usize, fps: Fps, crf: u32, output:
     encode_vp9(&mut ffmpeg, &format!("loop=loop={}:size=1:start=0,", frames - 1), crf);
     run(ffmpeg.arg(output), rgb)?;
     Ok(())
-}
-
-/// Decodes a PNG, JPEG or WebP image.
-pub fn image(bytes: &[u8]) -> Result<Image> {
-    // Say which format it is. FFmpeg would otherwise guess, and some formats make it open other files.
-    let format = match bytes {
-        [0x89, b'P', b'N', b'G', ..] => "png_pipe",
-        [0xFF, 0xD8, ..] => "jpeg_pipe",
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "webp_pipe",
-        _ => bail!("only PNG, JPEG and WebP images can be used"),
-    };
-    let mut ffmpeg = Command::new("ffmpeg");
-    ffmpeg
-        .args([
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "pipe",
-            "-f",
-            format,
-            "-i",
-            "pipe:0",
-        ])
-        .args([
-            "-frames:v",
-            "1",
-            "-pix_fmt",
-            "rgba",
-            "-c:v",
-            "pam",
-            "-f",
-            "image2pipe",
-            "pipe:1",
-        ]);
-    let pam = run(&mut ffmpeg, bytes)?;
-    parse_pam(&pam).context("FFmpeg gave no picture")
-}
-
-/// PAM is a few lines of text with the size, and then the plain pixels.
-fn parse_pam(pam: &[u8]) -> Option<Image> {
-    const END: &[u8] = b"ENDHDR\n";
-    let start = pam.windows(END.len()).position(|w| w == END)? + END.len();
-    let header = std::str::from_utf8(&pam[..start]).ok()?;
-    let number = |name: &str| {
-        header
-            .lines()
-            .find_map(|l| l.strip_prefix(name)?.trim().parse::<usize>().ok())
-    };
-    let (width, height) = (number("WIDTH ")?, number("HEIGHT ")?);
-    let rgba = pam[start..].to_vec();
-    (width > 0 && rgba.len() == width * height * 4).then_some(Image { width, height, rgba })
 }

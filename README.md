@@ -22,8 +22,13 @@ the rest will arrive in time. A slow connection therefore means one wait at the 
 Clips can have sound, which playback then follows. It starts off, because browsers only allow sound after a click. The
 timeline goes to any frame. Going to a part that has not arrived yet waits for the download to get there.
 
-Visitors can open a clip of their own: press **Open clip…** and choose its `.gltf` and `.mkv` files, or drop both on the
-page. The browser reads them from the computer. Nothing is uploaded, and an address inside the files is never contacted.
+Visitors can open files of their own: press **Open file…** and choose them, or drop them on the page. That can be a clip,
+which is a `.gltf` and a `.mkv` file, or a `.glb` model. The page turns a model into a clip first, and offers a list if it
+has several animations. If the model's textures are in other files, the page asks for them by name.
+Of an animation that is too long for a browser's memory, it plays the first part and says so. The `bake` command below
+has more room.
+
+All of this happens in the browser. Nothing is uploaded, and an address inside the files is never contacted.
 A file that cannot be played gets an explanation, and the clip before it goes on.
 
 Browsers that cannot run the player show a recording of the showcase instead.
@@ -54,6 +59,8 @@ The result, `clip.gltf` and `clip.mkv`, can be opened on the page.
 
 ### From an animated model
 
+The page does this for any `.glb` file. The command below also saves the clip, and has more options:
+
 ```bash
 cargo run --release -p volumetric-cli -- bake model.glb clip.gltf --animation walk
 ```
@@ -62,8 +69,8 @@ This plays the animation, stores the shape of every frame, and puts the colours 
 clip loops. If the model has several animations, leave out `--animation` to list them. Skeletons, moving parts and
 changing shapes (morph targets) all work. Textures can be inside the `.glb` file or in its folder.
 
-Clips have no transparency, glow, reflections or colours on single vertices. `bake` tells you if it leaves out any of these
-except reflections.
+Clips have no transparency, glow, reflections or colours on single vertices. Both the page and `bake`
+tell you if they leave out any of these except reflections.
 Compressed models (Draco, meshopt) and animations in separate files are not supported. Models can be saved again without
 compression in a program such as Blender.
 
@@ -128,6 +135,7 @@ cargo run --release -p volumetric-cli -- compare clip.gltf
 |---|---|
 | `crates/volumetric-core` | Geometry packets and their compression, topology rules and timeline maths |
 | `crates/volumetric-format` | Reads and writes the glTF and Matroska files |
+| `crates/volumetric-bake` | Turns animated models into clips, for the command and, as a second WebAssembly file, for the page |
 | `crates/volumetric-cli` | The `volumetric` command: `gen`, `bake`, `pack`, `compare`, `inspect` |
 | `crates/volumetric-player` | The browser player: WebCodecs for video and sound, WebGPU or WebGL for drawing |
 | `web` | The page, and the browser test |
@@ -146,6 +154,8 @@ The streaming tests play clips over connections that the test server makes fast,
 They check every picture, and how often playback had to stop. The seeking tests jump to 200 random frames, and the sound tests listen: each frame of the test clip has its own pitch, so
 the test hears which frame is playing and compares it with the picture. The browsers are muted while it does.
 Finally the test opens the public page, tries its controls, and checks that compression does not visibly change the picture.
+The model tests build small GLB files, open them on the page, and check the colours and places of what it draws. They also
+open damaged models, and models whose texture is missing.
 Other tests open clips from files, among them damaged ones and ones with false sizes, and check that this makes no requests.
 The controls are also tried in the finished `dist/` folder. The test then takes away what the player needs, one thing at a time
 (WebCodecs, graphics, WebAssembly, modules), to check that the recording plays instead.

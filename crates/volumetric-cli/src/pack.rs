@@ -4,10 +4,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use volumetric_core::{Fps, Grid, Packet, reorder};
-use volumetric_format::{
-    Clip, ClipSummary, describe, parse_descriptor, read_clip, read_described_clip, read_source_video, write_clip,
-};
+use volumetric_bake::join;
+use volumetric_core::{Fps, Packet};
+use volumetric_format::{Clip, ClipSummary, parse_descriptor, read_described_clip, read_source_video};
 
 use crate::obj;
 
@@ -85,21 +84,14 @@ pub fn run(meshes: &Path, video: &Path, output: &Path, options: Options) -> Resu
 }
 
 /// Joins meshes and a video, writes the clip's two files and describes them.
-pub fn save(mut packets: Vec<Packet>, video: &[u8], output: &Path, options: Options) -> Result<()> {
+pub fn save(packets: Vec<Packet>, video: &[u8], output: &Path, options: Options) -> Result<()> {
     let source = read_source_video(video, options.sound)?;
-    let grid = options.bits.map(|bits| {
-        reorder(&mut packets);
-        Grid::fit(&packets, bits)
-    });
-    let file = write_clip(options.fps, &source, &packets, grid)?;
-    // Read it back the way the player will, so a bad clip never leaves this tool.
-    let clip = read_clip(&file).context("the packed clip failed its own check")?;
     let media = output.with_extension("mkv");
     let name = media
         .file_name()
         .and_then(|n| n.to_str())
         .context("the output name must be valid Unicode")?;
-    let gltf = describe(name, &ClipSummary::new(&clip), options.unlit)?;
+    let (gltf, file) = join(packets, &source, options.fps, options.unlit, options.bits, name)?;
     fs::write(&media, file).with_context(|| format!("cannot write {}", media.display()))?;
     fs::write(output, gltf).with_context(|| format!("cannot write {}", output.display()))?;
     inspect(output)

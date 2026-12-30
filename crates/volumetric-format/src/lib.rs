@@ -7,9 +7,10 @@ mod stream;
 mod vp9;
 
 pub use descriptor::{ClipSummary, Extent, MediaRef, describe, parse_descriptor};
-pub use matroska::{Clip, SourceVideo, VideoPacket, read_source_video, write_clip};
+pub use matroska::{Clip, SourceVideo, VideoPacket, read_source_video, still_video, write_clip};
 pub use opus::{AudioHeader, AudioPacket, SAMPLE_RATE};
 pub use stream::{ClipHeader, ClipReader, read_clip, read_described_clip};
+pub use vp9::codec_string as vp9_codec;
 
 /// What went wrong, in words meant for the person running the tool or player.
 #[derive(Debug)]

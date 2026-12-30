@@ -1,4 +1,4 @@
-// Prints the licence texts of everything that ends up in the player's WebAssembly file.
+// Prints the licence texts of everything that ends up in the site's WebAssembly files.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 const run = (program, ...args) => execFileSync(program, args, { encoding: 'utf8', maxBuffer: 1 << 28 }).trim();
 const target = 'wasm32-unknown-unknown';
 const metadata = JSON.parse(run('cargo', 'metadata', '--format-version', '1', '--filter-platform', target));
-const used = new Set(run('cargo', 'tree', '-p', 'volumetric-player', '--target', target, '-e', 'normal', '--prefix', 'none', '--no-dedupe')
+const used = new Set(run('cargo', 'tree', '-p', 'volumetric-player', '-p', 'volumetric-bake', '--target', target, '-e', 'normal', '--prefix', 'none', '--no-dedupe')
   .split('\n').filter(line => !line.includes('(proc-macro)')).map(line => line.split(' ').slice(0, 2).join(' ')));
 const packages = metadata.packages.filter(p => p.source && used.has(`${p.name} v${p.version}`))
   .sort((a, b) => a.name.localeCompare(b.name));
@@ -38,6 +38,6 @@ for (const f of ['LICENSE-MIT', 'LICENSE-APACHE', 'licenses/MIT.txt', 'licenses/
 
 console.log('Volumetric Player is under the MIT licence:\n');
 console.log(readFileSync('LICENSE', 'utf8').trim());
-console.log('\nIts WebAssembly file contains the following software.');
+console.log('\nIts WebAssembly files contain the following software.');
 if (missing.length) console.log(`\nWithout a licence file of their own:\n${missing.map(m => `- ${m}`).join('\n')}`);
 for (const [text, names] of texts) console.log(`\n${'='.repeat(80)}\n${names.join(', ')}\n${'='.repeat(80)}\n\n${text}`);

@@ -16,8 +16,8 @@ done
 # Only what the page needs is named here, so nothing else can end up online by accident.
 rm -rf dist
 mkdir -p dist/pkg dist/clip/showcase
-cp web/index.html web/load.js web/orbit.js web/files.js web/preview.jpg dist/
-cp web/pkg/volumetric_player.js web/pkg/volumetric_player_bg.wasm dist/pkg/
+cp web/index.html web/load.js web/orbit.js web/files.js web/convert.js web/convert-worker.js web/preview.jpg dist/
+cp web/pkg/volumetric_{player,bake}.js web/pkg/volumetric_{player,bake}_bg.wasm dist/pkg/
 cp web/clip/showcase/{clip.gltf,clip.mkv,original.gltf,original.mkv,recording.mp4,recording.jpg} dist/clip/showcase/
 node scripts/licences.mjs > dist/licences.txt
 echo "dist/ is ready: $(du -sh --apparent-size dist | cut -f1)"

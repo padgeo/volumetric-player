@@ -169,6 +169,35 @@ pub struct Atlas {
     pub scale: f32,
 }
 
+impl Atlas {
+    /// The picture as I420 in the colours of BT.709: brightness for each pixel, then two lists of colour
+    /// differences for each block of four.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn yuv(&self) -> Vec<u8> {
+        let (side, half) = (self.side, self.side / 2);
+        let at = |x: usize, y: usize| {
+            let i = (y * side + x) * 3;
+            [0, 1, 2].map(|c| self.rgb[i + c] as f32 / 255.0)
+        };
+        let brightness = |[r, g, b]: [f32; 3]| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let mut out = Vec::with_capacity(side * side * 3 / 2);
+        for y in 0..side {
+            out.extend((0..side).map(|x| (16.5 + 219.0 * brightness(at(x, y))) as u8));
+        }
+        // Blue first, then red.
+        for (colour, range) in [(2, 1.8556), (0, 1.5748)] {
+            for y in 0..half {
+                out.extend((0..half).map(|x| {
+                    let block = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| at(x * 2 + dx, y * 2 + dy));
+                    let difference: f32 = block.iter().map(|p| p[colour] - brightness(*p)).sum();
+                    (128.5 + 224.0 * difference / 4.0 / range) as u8
+                }));
+            }
+        }
+        out
+    }
+}
+
 /// Paints the picture, and points every vertex of the model at its new place there.
 /// `images` are the file's images, where they are needed. `largest` limits the picture's side.
 /// Gives nothing if there are more materials than fit.
@@ -313,6 +342,26 @@ mod tests {
             }
         }
         assert!(arrange(&sizes, 80).is_none());
+    }
+
+    #[test]
+    fn colours_become_video_colours() {
+        let of = |rgb: [u8; 3]| {
+            let atlas = Atlas {
+                side: 2,
+                rgb: rgb.repeat(4),
+                scale: 1.0,
+            };
+            let yuv = atlas.yuv();
+            assert_eq!(yuv.len(), 6);
+            assert!(yuv[..4].iter().all(|y| *y == yuv[0]));
+            [yuv[0], yuv[4], yuv[5]]
+        };
+        assert_eq!(of([0, 0, 0]), [16, 128, 128]);
+        assert_eq!(of([255, 255, 255]), [235, 128, 128]);
+        assert_eq!(of([255, 0, 0]), [63, 102, 240]);
+        assert_eq!(of([0, 255, 0]), [173, 42, 26]);
+        assert_eq!(of([0, 0, 255]), [32, 240, 118]);
     }
 
     #[test]

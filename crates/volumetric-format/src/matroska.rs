@@ -157,6 +157,44 @@ pub fn read_source_video(bytes: &[u8], sound: bool) -> Result<SourceVideo> {
     })
 }
 
+/// Frames between two keyframes of a still video. They only matter for jumping to a frame.
+const STILL_KEY: usize = 60;
+
+/// A video that shows one picture all the time. `key` is that picture as a VP9 keyframe with BT.709 colours.
+pub fn still_video(mut key: Vec<u8>, width: u32, height: u32, frames: usize, fps: Fps) -> Result<SourceVideo> {
+    vp9::name_colours(&mut key)?;
+    let packet = |n: usize| {
+        let key_here = n.is_multiple_of(STILL_KEY);
+        let data = if key_here { key.clone() } else { vec![vp9::SHOW_AGAIN] };
+        (fps.frame_to_ms(n as u32), VideoPacket { key: key_here, data })
+    };
+    let colour = Colour {
+        matrix_coefficients: MatrixCoefficients(1),
+        range: Range(1),
+        transfer_characteristics: TransferCharacteristics(1),
+        primaries: Primaries(1),
+        ..Default::default()
+    };
+    Ok(SourceVideo {
+        width,
+        height,
+        packets: (0..frames).map(packet).collect(),
+        track: TrackEntry {
+            track_type: TrackType(1),
+            codec_id: CodecId(VIDEO_CODEC.into()),
+            flag_lacing: FlagLacing(0),
+            video: Some(Video {
+                pixel_width: PixelWidth(width as u64),
+                pixel_height: PixelHeight(height as u64),
+                colour: Some(colour),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        audio: None,
+    })
+}
+
 /// Checks that sound starts together with the video and has no gaps, because players only count samples.
 fn continuous(video_start: u64, blocks: Vec<(u64, Vec<u8>)>) -> Result<Vec<AudioPacket>> {
     let mut out: Vec<AudioPacket> = vec![];

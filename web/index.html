@@ -30,7 +30,7 @@
   a { color: inherit; }
   /* The recording takes the player's place where the player cannot run. */
   .recorded video { display: block; }
-  .recorded canvas, .recorded .timeline, .recorded button, .recorded #message { display: none; }
+  .recorded canvas, .recorded .timeline, .recorded button, .recorded select, .recorded #message { display: none; }
   .recorded output { margin-left: 0; }
   #message:not(:empty) { margin: 0 24px 8px; padding: 10px 14px; border-left: 3px solid #f6ac34; background: #23262d; color: inherit; max-width: none; overflow-wrap: anywhere; }
   #hint { overflow-wrap: anywhere; }
@@ -47,6 +47,7 @@
   footer { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 24px 20px; }
   button { font: inherit; min-height: 44px; padding: 0 16px; border: 1px solid #5d5f66; border-radius: 6px; background: none; color: inherit; cursor: pointer; }
   button:hover:enabled { background: #23262d; }
+  select { font: inherit; min-height: 44px; max-width: 14em; padding: 0 12px; border: 1px solid #5d5f66; border-radius: 6px; background: #13151a; color: inherit; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
   button[aria-pressed=true], button[aria-pressed=true]:hover:enabled { background: #f0ebe0; border-color: #f0ebe0; color: #13151a; }
   #play { min-width: 84px; }
@@ -85,7 +86,8 @@
     <button id="light" aria-pressed="true" disabled>Lighting</button>
     <button id="reset" disabled>Reset view</button>
     <button id="original" aria-pressed="false" disabled>Uncompressed</button>
-    <button id="open" disabled>Open clip…</button>
+    <select id="animation" aria-label="Animation" hidden></select>
+    <button id="open" disabled>Open file…</button>
     <button id="showcase" hidden>Showcase</button>
     <input id="files" type="file" multiple hidden>
     <output aria-live="off">Loading…</output>
@@ -118,7 +120,7 @@
   const status = document.querySelector('output');
   const controls = ['timeline', 'play', 'sound', 'light', 'reset', 'original'].map(find);
   const [timeline, play, sound, light, reset, original] = controls;
-  const [time, hint, message, openButton, showcase, files] = ['time', 'hint', 'message', 'open', 'showcase', 'files'].map(find);
+  const [time, hint, message, animations, openButton, showcase, files] = ['time', 'hint', 'message', 'animation', 'open', 'showcase', 'files'].map(find);
   // Touch screens have nothing to scroll with.
   if (matchMedia('(hover: none) and (pointer: coarse)').matches) hint.textContent = 'Drag to look around, pinch to zoom.';
   const lookAround = hint.textContent;
@@ -143,8 +145,8 @@
   const refresh = () => new Promise(requestAnimationFrame);
 
   try {
-    const [{ addOriginal, load }, { addOrbit }, { addDrop, pair }] =
-      await Promise.all([import('./load.js'), import('./orbit.js'), import('./files.js')]);
+    const [{ addOriginal, load }, { addOrbit }, { addDrop, pair }, { convert }] =
+      await Promise.all(['load', 'orbit', 'files', 'convert'].map(name => import(`./${name}.js`)));
 
     /** The clip on screen: its player, what stops it, whether it is a visitor's, and what belongs to its display. */
     let clip;
@@ -167,14 +169,16 @@
       clip?.control.abort(); // frees its player
       if (canvas !== next.canvas) place(next.canvas);
       clip = next;
-      const { player, own } = clip;
+      const { player, own, model } = clip;
       [dragging, shown, before] = [false, '', undefined];
       timeline.max = Math.max(1, player.frameCount - 1);
       timeline.value = 0;
-      play.textContent = toPause;
+      play.textContent = next.player.frameCount < 2 ? toPlay : toPause;
       light.setAttribute('aria-pressed', player.lit);
       for (const c of [timeline, play, light, reset]) c.disabled = false;
-      timeline.disabled = player.frameCount < 2;
+      const still = player.frameCount < 2;
+      if (still) player.pause(); // there is nothing to play, so save the effort
+      timeline.disabled = play.disabled = still;
       sound.hidden = !player.hasSound;
       original.textContent = 'Uncompressed';
       original.setAttribute('aria-pressed', false);
@@ -182,6 +186,12 @@
       original.hidden = Boolean(own);
       showcase.hidden = !own;
       hint.textContent = own ? `Playing “${own}” from your computer. Nothing is uploaded.` : lookAround;
+      if (model && !model.animations.length) hint.textContent += ' It has no animation.';
+      if (model?.length < model?.wholeSeconds) hint.textContent += ` Showing the first ${Math.floor(model.length)} of ${Math.round(model.wholeSeconds)} seconds, because the rest is too much for this page.`;
+      if (model?.leftOut.length) hint.textContent += ` Not shown: ${model.leftOut.join(', ')}.`;
+      animations.hidden = !(model?.animations.length > 1);
+      animations.replaceChildren(...(model?.animations ?? []).map((name, i) => new Option(name || `Animation ${i + 1}`, i)));
+      if (model) animations.value = model.animation;
       canvas.setAttribute('aria-label', own ? clipLabel : showcaseLabel);
       // Turn slowly until someone takes over, to show that this is not a flat video.
       clip.turning = !stillness.matches;
@@ -255,9 +265,11 @@
       opening?.abort();
       const control = opening = new AbortController();
       const { signal } = control;
-      message.textContent = `Opening “${source.gltf.name}”…`;
+      const { model, name = source.gltf.name } = source;
+      message.textContent = `Opening “${name}”…`;
       try {
-        const next = await prepare(source, source.gltf.name, control);
+        const next = await prepare(source, name, control);
+        next.model = model;
         const { player } = next;
         await next.downloaded;
         signal.throwIfAborted();
@@ -272,9 +284,34 @@
         if (signal.aborted) return; // something else was opened meanwhile
         control.abort();
         console.warn(e);
-        message.textContent = `Cannot open “${source.gltf.name}”: ${reason(e)}.`;
+        message.textContent = `Cannot open “${name}”: ${reason(e)}.`;
       }
       if (opening === control) opening = undefined;
+    };
+
+    /** Turns a visitor's model into a clip, and opens that. Without `animation`, the converter picks one. */
+    const openModel = async (chosen, animation) => {
+      opening?.abort();
+      const control = opening = new AbortController();
+      const { name } = chosen.file;
+      message.textContent = `Turning “${name}” into a clip…`;
+      try {
+        const { missing, gltf, media, ...found } = await convert({ ...chosen, animation }, control.signal);
+        if (!missing) return await openFiles({ gltf, media, name, model: { ...found, chosen } });
+        kept = [chosen.file, ...chosen.pictures];
+        message.textContent = `Now choose ${missing.map(m => `“${m}”`).join(' and ')} too. “${name}” needs ${missing.length > 1 ? 'them' : 'it'}.`;
+      } catch (e) {
+        if (control.signal.aborted) return; // something else was opened meanwhile
+        console.warn(e);
+        message.textContent = `Cannot open “${name}”: ${reason(e)}.`;
+      } finally {
+        if (opening === control) opening = undefined;
+        if (!opening && clip?.model) animations.value = clip.model.animation; // the one that really plays
+      }
+    };
+    animations.onchange = () => {
+      choice++;
+      openModel(clip.model.chosen, Number(animations.value));
     };
 
     let kept = [];
@@ -283,10 +320,11 @@
     const choose = async chosen => {
       if (!chosen.length || document.body.className === 'recorded') return;
       const mine = ++choice;
-      const { gltf, media, problem, keep = [] } = await pair(chosen, kept);
+      const { model, gltf, media, problem, keep = [] } = await pair(chosen, kept);
       if (mine !== choice) return;
       kept = keep;
       if (problem) message.textContent = problem;
+      else if (model) await openModel(model);
       else await openFiles({ gltf, media });
     };
     openButton.onclick = () => files.click();
@@ -396,7 +434,7 @@
           [canvas.width, canvas.height] = [width, height];
           player.resize(width, height);
         }
-        if (clip.turning && !player.paused && before) player.orbit(Math.min(now - before, 100) * 0.00015, 0);
+        if (clip.turning && (!player.paused || player.frameCount < 2) && before) player.orbit(Math.min(now - before, 100) * 0.00015, 0);
         before = now;
         player.tick(now);
         showStatus();

@@ -25,7 +25,7 @@ implementation of a Khronos standard, which does not exist yet. All of the code 
 - **Plays in the page,** with a camera to move, lighting, sound and a timeline.
 - **Starts before the download ends,** once the measured speed says that the rest will arrive in time.
 - **Opens your own clips** from your computer, without uploading them.
-- **Converts animated models:** one command turns a GLB file into a clip.
+- **Converts animated models:** drop a GLB file on the page and it becomes a clip. Nothing is uploaded here either.
 - **Falls back** to an ordinary recording in browsers that cannot run the player.
 
 ## How it works

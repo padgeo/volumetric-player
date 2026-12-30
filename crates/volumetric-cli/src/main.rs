@@ -1,8 +1,6 @@
-mod atlas;
 mod bake;
 mod compare;
 mod generate;
-mod model;
 mod obj;
 mod pack;
 mod showcase;

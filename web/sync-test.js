@@ -1,5 +1,6 @@
 // Reads both frame numbers back from the pixels on the canvas, and compares them.
 // See crates/volumetric-cli/src/generate.rs for what the clip looks like.
+import { convert } from './convert.js';
 import { load } from './load.js';
 
 const query = new URLSearchParams(location.search);
@@ -739,7 +740,230 @@ async function runPhone() {
   return { canvases: taken.devices.length || taken.gl.length, decoders: taken.video.length };
 }
 
-const runs = { phone: runPhone, own: runOwn, site: runSite, streaming: runStreaming, seeking: runSeeking, sound: runSound };
+const QUARTERS = [[220, 30, 30], [30, 180, 30], [30, 30, 220], [220, 220, 30]];
+
+/** A PNG with four colours. */
+async function quarters() {
+  const picture = new OffscreenCanvas(64, 64), pen = picture.getContext('2d');
+  QUARTERS.forEach((colour, i) => {
+    pen.fillStyle = `rgb(${colour})`;
+    pen.fillRect(i % 2 * 32, (i >> 1) * 32, 32, 32);
+  });
+  return new Uint8Array(await (await picture.convertToBlob()).arrayBuffer());
+}
+
+/** A GLB file with a square of four colours. It slides 3 to the right in 1 s, or 3 up in `up` s. `change` edits its description. */
+function makeModel(png, change = () => {}, up = 2) {
+  const parts = [], views = [], accessors = [];
+  let length = 0;
+  const view = bytes => {
+    views.push({ buffer: 0, byteOffset: length, byteLength: bytes.length });
+    const padded = new Uint8Array(Math.ceil(bytes.length / 4) * 4);
+    padded.set(bytes);
+    parts.push(padded);
+    length += padded.length;
+    return views.length - 1;
+  };
+  const floats = (type, size, values) => {
+    const items = Array.from({ length: values.length / size }, (_, i) => values.slice(i * size, (i + 1) * size));
+    const ends = f => Array.from({ length: size }, (_, i) => f(...items.map(v => v[i])));
+    accessors.push({ bufferView: view(new Uint8Array(new Float32Array(values).buffer)), componentType: 5126, type, count: items.length, min: ends(Math.min), max: ends(Math.max) });
+    return accessors.length - 1;
+  };
+  const POSITION = floats('VEC3', 3, [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]);
+  const TEXCOORD_0 = floats('VEC2', 2, [0, 1, 1, 1, 1, 0, 0, 0]);
+  accessors.push({ bufferView: view(new Uint8Array([0, 1, 2, 0, 2, 3])), componentType: 5121, type: 'SCALAR', count: 6 });
+  const indices = accessors.length - 1;
+  const move = (name, times, places) => ({
+    name,
+    samplers: [{ input: floats('SCALAR', 1, times), output: floats('VEC3', 3, places) }],
+    channels: [{ sampler: 0, target: { node: 0, path: 'translation' } }],
+  });
+  const gltf = {
+    asset: { version: '2.0' },
+    extensionsUsed: ['KHR_materials_unlit'],
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION, TEXCOORD_0 }, indices, material: 0 }] }],
+    materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } }, extensions: { KHR_materials_unlit: {} } }],
+    textures: [{ source: 0 }],
+    images: [{ bufferView: view(png), mimeType: 'image/png' }],
+    animations: [move('pose', [0, 0.1], [0, 0, 0, 0, 0, 0]), move('right', [0, 1], [0, 0, 0, 3, 0, 0]), move('up', [0, up], [0, 0, 0, 0, 3, 0])],
+    buffers: [{ byteLength: length }], bufferViews: views, accessors,
+  };
+  change(gltf);
+  let text = new TextEncoder().encode(JSON.stringify(gltf));
+  text = new Uint8Array([...text, ...Array((4 - text.length % 4) % 4).fill(32)]);
+  const number = n => new Uint8Array(new Uint32Array([n]).buffer), name = t => new TextEncoder().encode(t);
+  return [name('glTF'), number(2), number(28 + text.length + length), number(text.length), name('JSON'), text, number(length), name('BIN\0'), ...parts];
+}
+
+/** Models: they become clips that move and look right, and bad ones say why and change nothing. */
+async function runModel() {
+  const png = await quarters(), never = new AbortController().signal;
+  const model = (name, change, up) => new File(makeModel(png, change, up), name);
+
+  // 1. The clip itself: the right colours in the right places, up to its last frame.
+  const made = await convert({ file: model('square.glb') }, never);
+  need(made.animations.join() === 'pose,right,up' && made.animation === 1 && !made.leftOut.length, `found ${JSON.stringify(made)}`);
+  need(made.gltf.name === 'square.gltf' && made.media.name === 'square.mkv', 'the files have the wrong names');
+  let colourError = 0;
+  for (const [animation, frames, move] of [[1, 30, t => [3 * t, 0]], [2, 60, t => [0, 1.5 * t]]]) {
+    const clip = await convert({ file: model('square.glb'), animation }, never);
+    const next = canvas.cloneNode();
+    canvas.replaceWith(next);
+    canvas = next;
+    const opened = await load(canvas, clip, query.get('backend'));
+    player = opened.player;
+    await opened.downloaded;
+    need(player.frameCount === frames && !player.lit, `${player.frameCount} frames, lit: ${player.lit}`);
+    player.pause();
+    for (const frame of [0, 1, frames >> 1, frames - 1, 7]) {
+      player.seek(frame);
+      for (const end = performance.now() + 5000; player.seeking || player.frame !== frame;) {
+        need(performance.now() < end, `frame ${frame} does not come`);
+        player.tick(await refresh());
+      }
+      player.resetView(); // draws again, in this task
+      player.tick(await refresh());
+      grab();
+      const [x, y] = move(frame / 30);
+      QUARTERS.forEach((wanted, i) => {
+        const found = pixel(x + 0.25 + i % 2 * 0.5, y + 0.75 - (i >> 1) * 0.5);
+        colourError = Math.max(colourError, ...wanted.map((c, k) => Math.abs(c - found[k])));
+      });
+      need(colourError < 16, `frame ${frame} of animation ${animation} has a wrong colour: ${colourError}`);
+      readings++;
+    }
+    player.free();
+  }
+
+  // 2. Damaged files, away from the page: each gives an answer in words.
+  const whole = new Uint8Array(await model('x.glb').arrayBuffer());
+  let seed = 7, refused = 0;
+  const random = n => (seed = (seed * 1103515245 + 12345) % 2 ** 31) % n;
+  const damaged = Array.from({ length: 48 }, (_, i) => {
+    const copy = whole.slice(0, i % 6 ? whole.length : random(whole.length));
+    for (let n = 0; n <= i % 4; n++) copy[20 + random(copy.length - 20)] = random(256);
+    return new File([copy], 'x.glb');
+  });
+  const workers = Array.from({ length: 4 }, async () => {
+    for (let file; (file = damaged.pop());) {
+      await convert({ file }, AbortSignal.timeout(8000)).catch(e => {
+        need(e.name === 'Error' && e.message && !/wasm|unreachable|undefined/i.test(e.message), `a damaged model says: ${e}`);
+        refused++;
+      });
+    }
+  });
+  await Promise.all(workers);
+  need(refused > 8, `only ${refused} damaged models were refused`);
+
+  // 3. The page.
+  let doc, win;
+  const find = id => doc.getElementById(id);
+  const status = () => doc.querySelector('output').value;
+  const page = document.createElement('iframe');
+  const open = async src => {
+    Object.assign(page, { width: 640, height: 640, src });
+    if (!page.isConnected) canvas.replaceWith(page);
+    await new Promise(ok => page.onload = ok);
+    [doc, win] = [page.contentDocument, page.contentWindow];
+    await until(() => status().endsWith('of 240') && !find('open').disabled, 'the showcase');
+  };
+  const until = async (test, what) => {
+    for (const end = performance.now() + 10_000; !test(); await refresh()) {
+      need(performance.now() < end, `${what}: status "${status()}", message "${find('message').textContent}"`);
+    }
+  };
+  const give = files => { const data = new win.DataTransfer(); for (const f of files) data.items.add(f); return data; };
+  const choose = (...files) => {
+    find('message').textContent = '';
+    find('files').files = give(files).files;
+    find('files').dispatchEvent(new win.Event('change'));
+  };
+  const plays = async (frames, name) => {
+    await until(() => status().endsWith(`of ${frames}`) && find('hint').textContent.includes(`“${name}”`), `${name}, ${frames} frames`);
+    if (frames === 1) return;
+    const from = status();
+    await until(() => status() !== from && status().endsWith(`of ${frames}`), `${name}, moving`);
+  };
+  const says = text => until(() => find('message').textContent.includes(text), `waiting for "${text}"`);
+  const outside = change => g => { g.images = [{ uri: 'Textures/my%20colours.png' }]; change?.(g); };
+  const picture = new File([png], 'My colours.png');
+
+  await open('index.html');
+  need(find('animation').hidden, 'the showcase has a list of animations');
+  let sent = 0;
+  const { fetch } = win;
+  win.fetch = (...a) => { sent++; return fetch(...a); };
+  choose(model('square.glb'));
+  await plays(30, 'square.glb');
+  need(!find('animation').hidden && find('animation').value === '1' && find('animation').options.length === 3, 'the list of animations is wrong');
+  need(find('light').getAttribute('aria-pressed') === 'false' && find('message').textContent === '', 'the model shows wrongly');
+  find('animation').value = '2';
+  find('animation').dispatchEvent(new win.Event('change'));
+  await plays(60, 'square.glb');
+  need(find('animation').value === '2', 'the list shows another animation');
+  // Its picture in another file: after it, with it, and dropped.
+  choose(model('outside.glb', outside()));
+  await says('Now choose “my colours.png” too. “outside.glb” needs it.');
+  await plays(60, 'square.glb');
+  choose(picture);
+  await plays(30, 'outside.glb');
+  find('animation').value = '2';
+  find('animation').dispatchEvent(new win.Event('change'));
+  await plays(60, 'outside.glb');
+  doc.body.dispatchEvent(new win.DragEvent('drop', { dataTransfer: give([picture, model('dropped.glb', outside(g => { g.animations.length = 1; g.materials[0].alphaMode = 'BLEND'; }))]), bubbles: true, cancelable: true }));
+  await plays(3, 'dropped.glb');
+  need(find('animation').hidden && find('hint').textContent.includes('Not shown: transparency.'), `the hint is ${find('hint').textContent}`);
+  choose(model('statue.glb', g => { delete g.animations; }));
+  await plays(1, 'statue.glb');
+  need(find('hint').textContent.includes('no animation') && find('play').disabled && find('timeline').disabled, 'a model without animation shows wrongly');
+  // Longer than 10 minutes: the first part plays.
+  choose(model('long.glb', g => { g.animations = [g.animations[2]]; }, 1200));
+  await plays(18000, 'long.glb');
+  need(find('hint').textContent.includes('Showing the first 600 of 1200 seconds'), `the hint is ${find('hint').textContent}`);
+  choose(model('good.glb'));
+  await plays(30, 'good.glb');
+  need(!find('hint').textContent.includes('first'), 'a whole animation is called shortened');
+
+  const bad = {
+    'not a model': [[new File(['hello'], 'x.glb')], 'not a GLB file'],
+    'half a model': [[new File([whole.slice(0, whole.length >> 1)], 'x.glb')], 'Cannot open “x.glb”'],
+    'an unknown movement': [[model('x.glb', g => { g.animations[1].channels[0].target.path = 'rotatiom'; })], 'probably damaged'],
+    'two models': [[model('a.glb'), model('b.glb')], 'several models'],
+    'a bad picture': [[model('x.glb', outside()), new File(['GIF89a'], 'my colours.png')], 'only PNG, JPEG and WebP'],
+    'far too long': [[model('x.glb', g => { g.animations[1].samplers[0].input = g.animations[2].samplers[0].input; g.accessors[g.animations[2].samplers[0].input].count = 4e9; })], 'Cannot open “x.glb”'],
+  };
+  const messages = {};
+  for (const [what, [files, text]] of Object.entries(bad)) {
+    choose(...files);
+    await says(text);
+    messages[what] = find('message').textContent;
+    await plays(30, 'good.glb');
+    need(find('animation').value === '1' && doc.body.className === '', `${what} changed the page`);
+  }
+  // Many at once: the last one wins.
+  let failures = 0;
+  for (const type of ['error', 'unhandledrejection']) win.addEventListener(type, () => failures++);
+  for (let i = 0; i < 6; i++) {
+    choose(model(`fast${i}.glb`));
+    if (i % 2) await refresh();
+  }
+  await plays(30, 'fast5.glb');
+  find('showcase').click();
+  await until(() => status().endsWith('of 240'), 'the showcase again');
+  need(find('animation').hidden && failures === 0, `${failures} errors, or the list of animations stayed`);
+  need(sent <= 2, `opening models sent ${sent} requests`); // the showcase's own two files
+
+  await open('broken/encoder/index.html');
+  choose(model('square.glb'));
+  await says('this browser cannot make videos');
+  need(doc.body.className === '', 'a browser that cannot convert shows the recording');
+  return { colourError, refused, messages };
+}
+
+const runs = { model: runModel, phone: runPhone, own: runOwn, site: runSite, streaming: runStreaming, seeking: runSeeking, sound: runSound };
 try { result = await (runs[query.get('run')] ?? run)(); } catch (e) { result = { error: String(e.message ?? e) }; }
 Object.assign(result, { pictures: readings, wrong: mismatches.length, offsets, examples: mismatches.slice(0, 3) });
 result.ok = !result.error && readings > 0 && mismatches.length === 0;

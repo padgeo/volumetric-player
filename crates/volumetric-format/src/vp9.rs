@@ -33,6 +33,22 @@ pub fn profile(frame: &[u8]) -> Option<u8> {
     (b >> 6 == 0b10).then_some((b >> 5 & 1) | (b >> 4 & 1) << 1)
 }
 
+/// A whole VP9 frame that shows the first stored picture once more. A keyframe fills all the stores with itself.
+pub const SHOW_AGAIN: u8 = 0b1000_1000;
+
+/// Checks that this is a visible keyframe of 8-bit 4:2:0 video, and writes into it that its colours are BT.709.
+/// Some browsers leave that open when they encode, and then players have to guess.
+pub fn name_colours(frame: &mut [u8]) -> Result<()> {
+    let usable =
+        profile(frame) == Some(0) && frame[0] & 0b1110 == 0b0010 && frame.get(1..4) == Some(&[0x49, 0x83, 0x42]);
+    let Some(colours) = frame.get_mut(4).filter(|_| usable) else {
+        return Err(Error::new("the encoded picture is not a VP9 keyframe"));
+    };
+    // Three bits for the colours, where 2 is BT.709, and one for the range, where 0 is the usual one for video.
+    *colours = *colours & 0b0000_1111 | 0b0100_0000;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -44,6 +60,28 @@ mod tests {
         assert_eq!(codec(1024, 1024, 30).as_deref(), Some("vp09.00.40.08"));
         assert_eq!(codec(2048, 2048, 30).as_deref(), Some("vp09.00.50.08"));
         assert_eq!(codec(16384, 16384, 30), None);
+    }
+
+    #[test]
+    fn only_keyframes_get_colours() {
+        // As Chrome and Firefox write them.
+        for mut frame in [
+            [0x82, 0x49, 0x83, 0x42, 0x50, 0x7f],
+            [0x83, 0x49, 0x83, 0x42, 0x00, 0x7f],
+        ] {
+            name_colours(&mut frame).unwrap();
+            assert_eq!(frame[4..], [0x40, 0x7f]);
+        }
+        for frame in [
+            &[][..],
+            &[0x82],
+            &[0x86, 0x49, 0x83, 0x42, 0],
+            &[0x82, 0, 0, 0, 0],
+            &[0x80, 0x49, 0x83, 0x42, 0],
+            &[SHOW_AGAIN],
+        ] {
+            assert!(name_colours(&mut frame.to_vec()).is_err(), "{frame:?}");
+        }
     }
 
     #[test]

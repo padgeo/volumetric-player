@@ -40,7 +40,8 @@ async function sendSlowly(res, body, { rate, pause }) {
   res.end();
 }
 
-/** Pages at /broken/<name>/... run in a browser that lacks something. */
+/** Pages at /broken/<name>/... run in a browser that lacks something. Each changes the page, unless `breaks` names another file. */
+const breaks = { encoder: 'convert-worker.js' };
 const broken = {
   webcodecs: html => html.replace('<head>', '<head><script>delete window.VideoDecoder</script>'),
   graphics: html => html.replace('<head>', `<head><script>
@@ -67,6 +68,7 @@ const broken = {
     const kept = (Type, list) => class extends Type { constructor(init) { super(init); this.fail = init.error; list.push(this); } };
     window.VideoDecoder = kept(VideoDecoder, taken.video);
     window.AudioContext = class extends AudioContext { constructor(...args) { super(...args); taken.sound.push(this); } };</script>`),
+  encoder: script => `delete self.VideoEncoder;\n${script}`,
   modules: html => html.replace('type="module"', 'type="unknown"').replace(' nomodule', ''),
 };
 
@@ -91,7 +93,7 @@ const server = createServer(async (req, res) => {
     // /site/ is the finished folder, and everything else comes from web/.
     const file = path.startsWith('/site/') ? join(project, 'dist', path.slice(6)) : join(project, 'web', path);
     let body = await readFile(file);
-    if (fault && path.endsWith('.html')) {
+    if (fault && path.endsWith(breaks[fault] ?? '.html')) {
       const changed = broken[fault](String(body));
       if (changed === String(body)) throw new Error(`cannot break ${fault}`);
       body = Buffer.from(changed);

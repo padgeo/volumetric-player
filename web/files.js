@@ -1,4 +1,5 @@
 const MOST_TEXT = 10_000_000; // bytes. Real .gltf files of clips have a few thousand
+const MOST_MODEL = 500_000_000;
 const quote = name => `“${name}”`;
 const ends = (file, ending) => file.name.toLowerCase().endsWith(ending);
 
@@ -10,14 +11,30 @@ async function mediaName(gltf) {
   } catch {}
 }
 
+const isPicture = file => ['.png', '.jpg', '.jpeg', '.webp'].some(e => ends(file, e));
+
+/** Finds a model, and pictures that may belong to it. Gives nothing if there is no model. */
+function findModel(files, earlier) {
+  const fresh = files.filter(f => ends(f, '.glb'));
+  if (fresh.length > 1) return { problem: 'These are several models. Choose one .glb file.', keep: [] };
+  const pictures = files.filter(isPicture);
+  // Pictures alone may be what an earlier model still needs.
+  const file = fresh[0] ?? (pictures.length && pictures.length === files.length ? earlier.find(f => ends(f, '.glb')) : undefined);
+  if (!file) return;
+  if (file.size > MOST_MODEL) return { problem: `${quote(file.name)} is too large.`, keep: [] };
+  return { model: { file, pictures: [...pictures, ...earlier.filter(isPicture)] } };
+}
+
 /**
- * Finds the two files of a clip among those that someone chose. `earlier` are files that were chosen before, but were
+ * Finds a model, or the two files of a clip, among those that someone chose. `earlier` are files that were chosen before, but were
  * not enough: some phones only let people choose one at a time.
- * Returns `{ gltf, media }`, or `{ problem, keep }` with a text to show and the files to remember.
+ * Returns `{ model: { file, pictures } }`, `{ gltf, media }`, or `{ problem, keep }` with a text to show and the files to remember.
  */
 export async function pair(files, earlier = []) {
+  const model = findModel([...files], earlier);
+  if (model) return model;
   const usable = [...files].filter(f => ends(f, '.gltf') || ends(f, '.mkv'));
-  if (!usable.length) return { problem: 'A clip is two files, a .gltf and a .mkv. Choose both.', keep: [] };
+  if (!usable.length) return { problem: 'Choose a .glb model, or the two files of a clip: its .gltf and its .mkv.', keep: [] };
   // A newly chosen file replaces an earlier one of its kind.
   const kind = ending => {
     const fresh = usable.filter(f => ends(f, ending));
