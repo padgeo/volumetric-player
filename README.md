@@ -164,7 +164,8 @@ background, and check that the clip carries on.
 
 These tests have run on one Linux computer so far (Chrome with WebGL and WebGPU, Firefox with WebGL). On Linux, Chrome's
 WebGPU needed extra flags, and Firefox had none. The public page was also tried by hand on one phone, a Samsung
-Galaxy S23+ with the Brave browser. iPhones, Safari, Windows and macOS are untested.
+Galaxy S23+ with the Brave browser. That included opening two GLB models from Khronos's samples: Fox, and BrainStem, which
+is large enough to be shortened. iPhones, Safari, Windows and macOS are untested.
 
 ## Licence
 

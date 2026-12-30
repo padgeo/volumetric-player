@@ -83,8 +83,8 @@ fixed it and ran 17,000 more jumps. Because luck is a poor test, there is now al
 
 ## What it cannot do yet
 
-- I have tried it on only one phone, a Samsung Galaxy S23+ with the Brave browser, where it works. I have not tested
-  iPhones, Safari, Windows or macOS.
+- I have tried it on only one phone, a Samsung Galaxy S23+ with the Brave browser. The showcase plays there,
+  and GLB models open. I have not tested iPhones, Safari, Windows or macOS.
 - A jump past the downloaded part has to wait for the download to get there.
 - Clips cannot show transparency, glow or reflections.
 - The format is my own and may change. No other player reads it.
