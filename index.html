@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Volumetric Player</title>
+<meta name="description" content="3D video in the browser: a mesh that changes every frame, with video as its texture.">
+<!-- What chats and social sites show for a shared link. They need whole addresses, so change these for another host. -->
+<link rel="canonical" href="https://padgeo.dev/volumetric-player/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://padgeo.dev/volumetric-player/">
+<meta property="og:title" content="Volumetric Player">
+<meta property="og:description" content="3D video in your browser. Drag to look around while it plays.">
+<meta property="og:image" content="https://padgeo.dev/volumetric-player/preview.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Coloured drops of liquid that merge and split, beside the words Volumetric Player.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='6' cy='9' r='5' fill='%231f7f86'/%3E%3Ccircle cx='11.5' cy='4.5' r='3.5' fill='%23f6ac34'/%3E%3C/svg%3E">
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #13151a; color: #f0ebe0; font: 16px/1.5 system-ui, sans-serif; }
+  main { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto auto; height: 100vh; height: 100dvh; }
+  header { padding: 20px 24px 0; }
+  h1 { margin: 0; font-size: 22px; line-height: 1.25; font-weight: 650; }
+  p { margin: 4px 0 0; max-width: 60ch; color: #b9b5ab; }
+  canvas { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+  canvas:active { cursor: grabbing; }
+  video { width: 100%; height: 100%; display: none; object-fit: contain; }
+  a { color: inherit; }
+  /* The recording takes the player's place where the player cannot run. */
+  .recorded video { display: block; }
+  .recorded canvas, .recorded .timeline, .recorded button, .recorded select, .recorded #message { display: none; }
+  .recorded output { margin-left: 0; }
+  #message:not(:empty) { margin: 0 24px 8px; padding: 10px 14px; border-left: 3px solid #f6ac34; background: #23262d; color: inherit; max-width: none; overflow-wrap: anywhere; }
+  #hint { overflow-wrap: anywhere; }
+  .dropping main { outline: 3px dashed #f6ac34; outline-offset: -8px; }
+  .timeline { display: flex; gap: 16px; align-items: center; padding: 0 24px 4px; }
+  .timeline span { color: #b9b5ab; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  [hidden] { display: none !important; }
+  #timeline { flex: 1; min-width: 0; height: 44px; margin: 0; background: none; appearance: none; cursor: pointer; --track: #33363e; }
+  #timeline:disabled { opacity: .5; cursor: default; }
+  #timeline::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--track); }
+  #timeline::-moz-range-track { height: 4px; border-radius: 2px; background: var(--track); }
+  #timeline::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -6px; border: 0; border-radius: 50%; background: #f0ebe0; }
+  #timeline::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: #f0ebe0; }
+  footer { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 24px 20px; }
+  button { font: inherit; min-height: 44px; padding: 0 16px; border: 1px solid #5d5f66; border-radius: 6px; background: none; color: inherit; cursor: pointer; }
+  button:hover:enabled { background: #23262d; }
+  select { font: inherit; min-height: 44px; max-width: 14em; padding: 0 12px; border: 1px solid #5d5f66; border-radius: 6px; background: #13151a; color: inherit; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  button[aria-pressed=true], button[aria-pressed=true]:hover:enabled { background: #f0ebe0; border-color: #f0ebe0; color: #13151a; }
+  #play { min-width: 84px; }
+  :focus-visible { outline: 2px solid #f6ac34; outline-offset: 2px; }
+  canvas:focus-visible { outline-offset: -4px; }
+  button, #timeline { touch-action: manipulation; } /* no zooming when tapped twice */
+  /* A phone on its side: leave the height to the clip. */
+  @media (max-height: 480px) {
+    header { display: flex; flex-wrap: wrap; gap: 0 16px; align-items: baseline; padding-top: 8px; }
+    h1 { font-size: 16px; }
+    header p { margin: 0; max-width: none; font-size: 14px; }
+    #about { display: none; }
+    .timeline { padding-bottom: 0; }
+    footer { padding-bottom: 8px; }
+    button { padding: 0 12px; }
+  }
+  output { margin-left: auto; color: #b9b5ab; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Volumetric Player</h1>
+    <p><span id="about">3D video: the mesh changes every frame, and its texture is a video.</span> <span id="hint">Drag to look around, scroll or pinch to zoom.</span></p>
+  </header>
+  <canvas tabindex="0" role="img" aria-label="Coloured drops of liquid that merge and split. Use the arrow keys to look around, plus and minus to zoom."></canvas>
+  <video loop muted playsinline controls preload="none" aria-label="Recording: coloured drops of liquid that merge and split."></video>
+  <p id="message" role="alert"></p>
+  <div class="timeline">
+    <input id="timeline" type="range" min="0" max="1" value="0" aria-label="Position" disabled>
+    <span id="time">0:00 / 0:00</span>
+  </div>
+  <footer>
+    <button id="play" disabled>Pause</button>
+    <button id="sound" aria-pressed="false" disabled>Sound</button>
+    <button id="light" aria-pressed="true" disabled>Lighting</button>
+    <button id="reset" disabled>Reset view</button>
+    <button id="original" aria-pressed="false" disabled>Uncompressed</button>
+    <select id="animation" aria-label="Animation" hidden></select>
+    <button id="open" disabled>Open file…</button>
+    <button id="showcase" hidden>Showcase</button>
+    <input id="files" type="file" multiple hidden>
+    <output aria-live="off">Loading…</output>
+  </footer>
+</main>
+<noscript>
+  <style>main { display: none; }</style>
+  <p style="padding: 24px">Volumetric Player needs JavaScript. You can <a href="clip/showcase/recording.mp4">watch a recording</a> instead.</p>
+</noscript>
+<!-- Old browsers must understand this script, so it avoids anything modern. -->
+<script>
+  function showRecording() {
+    var video = document.querySelector('video'), status = document.querySelector('output');
+    if (document.body.className === 'recorded') return;
+    document.body.className = 'recorded';
+    document.getElementById('hint').textContent = '';
+    status.textContent = 'This browser cannot run the 3D player, so this is a recording.';
+    video.onerror = function () { status.textContent = 'This browser cannot play the clip.'; };
+    video.poster = 'clip/showcase/recording.jpg';
+    video.src = 'clip/showcase/recording.mp4';
+    var still = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var playing = still ? null : video.play();
+    if (playing && playing.catch) playing.catch(function () {}); // its own controls still work
+  }
+</script>
+<script nomodule>showRecording();</script>
+<script type="module">
+  const SHOWCASE = 'clip/showcase/clip.gltf';
+  const find = id => document.getElementById(id);
+  const status = document.querySelector('output');
+  const controls = ['timeline', 'play', 'sound', 'light', 'reset', 'original'].map(find);
+  const [timeline, play, sound, light, reset, original] = controls;
+  const [time, hint, message, animations, openButton, showcase, files] = ['time', 'hint', 'message', 'animation', 'open', 'showcase', 'files'].map(find);
+  // Touch screens have nothing to scroll with.
+  if (matchMedia('(hover: none) and (pointer: coarse)').matches) hint.textContent = 'Drag to look around, pinch to zoom.';
+  const lookAround = hint.textContent;
+  const stillness = matchMedia('(prefers-reduced-motion: reduce)');
+  let canvas = document.querySelector('canvas');
+  const showcaseLabel = canvas.getAttribute('aria-label');
+  const clipLabel = 'Your clip. Use the arrow keys to look around, plus and minus to zoom.';
+  const [toPause, toPlay] = ['Pause', 'Play'];
+
+  const stop = () => { for (const c of controls) c.disabled = true; };
+  /** The showcase cannot play. */
+  const fail = e => {
+    stop();
+    status.setAttribute('aria-live', 'assertive');
+    console.error(e);
+    if (e.interrupted) status.value = 'The download was interrupted. Reload the page to try again.';
+    else showRecording();
+  };
+  const reason = e => String(e?.message ?? e);
+  // Phones have up to 4 pixels per point. More than 2 costs a lot of drawing and is hard to see.
+  const pixels = () => [canvas.clientWidth, canvas.clientHeight].map(n => Math.max(1, Math.round(n * Math.min(devicePixelRatio, 2))));
+  const refresh = () => new Promise(requestAnimationFrame);
+
+  try {
+    const [{ addOriginal, load }, { addOrbit }, { addDrop, pair }, { convert }] =
+      await Promise.all(['load', 'orbit', 'files', 'convert'].map(name => import(`./${name}.js`)));
+
+    /** The clip on screen: its player, what stops it, whether it is a visitor's, and what belongs to its display. */
+    let clip;
+    /** Stops the clip that is still being opened, if any. */
+    let opening;
+    let canvasUsed = false;
+    let dragging = false, resume = false, shown = '', before;
+
+    /** Puts another canvas on the page. */
+    const place = next => {
+      const focused = document.activeElement === canvas;
+      canvas.replaceWith(next);
+      canvas = next;
+      if (focused) canvas.focus();
+    };
+    const listen = shown => addOrbit(shown.canvas, shown.player, () => { shown.turning = false; });
+
+    /** Puts a clip on screen in place of the one before. */
+    const show = next => {
+      clip?.control.abort(); // frees its player
+      if (canvas !== next.canvas) place(next.canvas);
+      clip = next;
+      const { player, own, model } = clip;
+      [dragging, shown, before] = [false, '', undefined];
+      timeline.max = Math.max(1, player.frameCount - 1);
+      timeline.value = 0;
+      play.textContent = next.player.frameCount < 2 ? toPlay : toPause;
+      light.setAttribute('aria-pressed', player.lit);
+      for (const c of [timeline, play, light, reset]) c.disabled = false;
+      const still = player.frameCount < 2;
+      if (still) player.pause(); // there is nothing to play, so save the effort
+      timeline.disabled = play.disabled = still;
+      sound.hidden = !player.hasSound;
+      original.textContent = 'Uncompressed';
+      original.setAttribute('aria-pressed', false);
+      original.disabled = true;
+      original.hidden = Boolean(own);
+      showcase.hidden = !own;
+      hint.textContent = own ? `Playing “${own}” from your computer. Nothing is uploaded.` : lookAround;
+      if (model && !model.animations.length) hint.textContent += ' It has no animation.';
+      if (model?.length < model?.wholeSeconds) hint.textContent += ` Showing the first ${Math.floor(model.length)} of ${Math.round(model.wholeSeconds)} seconds, because the rest is too much for this page.`;
+      if (model?.leftOut.length) hint.textContent += ` Not shown: ${model.leftOut.join(', ')}.`;
+      animations.hidden = !(model?.animations.length > 1);
+      animations.replaceChildren(...(model?.animations ?? []).map((name, i) => new Option(name || `Animation ${i + 1}`, i)));
+      if (model) animations.value = model.animation;
+      canvas.setAttribute('aria-label', own ? clipLabel : showcaseLabel);
+      // Turn slowly until someone takes over, to show that this is not a flat video.
+      clip.turning = !stillness.matches;
+      listen(clip);
+    };
+
+    /** Opens a clip on the page's first canvas, or on a new one, because a canvas only works for one player. */
+    const prepare = async (source, own, control) => {
+      const fresh = canvasUsed ? canvas.cloneNode() : canvas;
+      canvasUsed = true;
+      [fresh.width, fresh.height] = pixels();
+      const { player, downloaded } = await load(fresh, source, 'auto', control.signal);
+      const opened = { canvas: fresh, player, downloaded, own, control, sizes: [player.size] };
+      watch(opened);
+      return opened;
+    };
+
+    /** Notices when WebGL loses its graphics. For WebGPU, `player.lost` tells. */
+    const watch = opened => opened.canvas.addEventListener('webglcontextlost', () => { opened.lost = true; });
+
+    /** Phones take the graphics away from pages in the background. This carries on with a new canvas. */
+    const repair = async broken => {
+      const { player, control: { signal } } = broken;
+      broken.repairing = true;
+      for (let tries = 1; ; tries++) {
+        const fresh = broken.canvas.cloneNode();
+        [fresh.width, fresh.height] = pixels();
+        try {
+          const screen = await player.makeScreen(fresh, 'auto');
+          if (signal.aborted) return screen.free();
+          player.setScreen(screen);
+          broken.canvas = fresh;
+          break;
+        } catch (e) {
+          if (signal.aborted) return;
+          if (tries === 3) return halt(e);
+          await new Promise(ok => setTimeout(ok, 1000)); // the system may need a moment
+        }
+      }
+      place(broken.canvas);
+      listen(broken);
+      watch(broken);
+      [broken.lost, broken.repairing] = [false, false];
+    };
+
+    /** The clip on screen cannot go on. */
+    const halt = e => {
+      const { own, control } = clip;
+      clip = undefined;
+      control.abort();
+      if (!own) return fail(e);
+      stop();
+      console.warn(e);
+      message.textContent = `“${own}” stopped: ${reason(e)}.`;
+    };
+
+    const openShowcase = async () => {
+      opening?.abort();
+      const control = opening = new AbortController();
+      const next = await prepare(SHOWCASE, null, control);
+      show(next);
+      opening = undefined;
+      // Not while the clip itself is downloading, because the two would slow each other down.
+      next.downloaded.then(() => { if (clip === next) original.disabled = false; }, e => {
+        if (clip === next) { control.abort(); clip = undefined; fail(e); }
+      });
+    };
+
+    /** Reads all of a visitor's clip and draws its first picture before showing it, so a bad file changes nothing. */
+    const openFiles = async source => {
+      opening?.abort();
+      const control = opening = new AbortController();
+      const { signal } = control;
+      const { model, name = source.gltf.name } = source;
+      message.textContent = `Opening “${name}”…`;
+      try {
+        const next = await prepare(source, name, control);
+        next.model = model;
+        const { player } = next;
+        await next.downloaded;
+        signal.throwIfAborted();
+        for (let ticks = 0; player.frame === undefined; ticks++) {
+          if (ticks > 1200) throw new Error('its video gives no pictures');
+          player.tick(await refresh());
+          signal.throwIfAborted();
+        }
+        message.textContent = '';
+        show(next);
+      } catch (e) {
+        if (signal.aborted) return; // something else was opened meanwhile
+        control.abort();
+        console.warn(e);
+        message.textContent = `Cannot open “${name}”: ${reason(e)}.`;
+      }
+      if (opening === control) opening = undefined;
+    };
+
+    /** Turns a visitor's model into a clip, and opens that. Without `animation`, the converter picks one. */
+    const openModel = async (chosen, animation) => {
+      opening?.abort();
+      const control = opening = new AbortController();
+      const { name } = chosen.file;
+      message.textContent = `Turning “${name}” into a clip…`;
+      try {
+        const { missing, gltf, media, ...found } = await convert({ ...chosen, animation }, control.signal);
+        if (!missing) return await openFiles({ gltf, media, name, model: { ...found, chosen } });
+        kept = [chosen.file, ...chosen.pictures];
+        message.textContent = `Now choose ${missing.map(m => `“${m}”`).join(' and ')} too. “${name}” needs ${missing.length > 1 ? 'them' : 'it'}.`;
+      } catch (e) {
+        if (control.signal.aborted) return; // something else was opened meanwhile
+        console.warn(e);
+        message.textContent = `Cannot open “${name}”: ${reason(e)}.`;
+      } finally {
+        if (opening === control) opening = undefined;
+        if (!opening && clip?.model) animations.value = clip.model.animation; // the one that really plays
+      }
+    };
+    animations.onchange = () => {
+      choice++;
+      openModel(clip.model.chosen, Number(animations.value));
+    };
+
+    let kept = [];
+    /** Counts what was chosen. Looking into files takes time, and only the newest choice may go on after that. */
+    let choice = 0;
+    const choose = async chosen => {
+      if (!chosen.length || document.body.className === 'recorded') return;
+      const mine = ++choice;
+      const { model, gltf, media, problem, keep = [] } = await pair(chosen, kept);
+      if (mine !== choice) return;
+      kept = keep;
+      if (problem) message.textContent = problem;
+      else if (model) await openModel(model);
+      else await openFiles({ gltf, media });
+    };
+    openButton.onclick = () => files.click();
+    files.onchange = () => {
+      const chosen = [...files.files];
+      files.value = ''; // so that choosing the same files again counts as a change
+      choose(chosen);
+    };
+    addDrop(over => document.body.classList.toggle('dropping', over), choose);
+    showcase.onclick = async () => {
+      message.textContent = '';
+      kept = [];
+      choice++;
+      openButton.focus(); // this button is about to go
+      try {
+        await openShowcase();
+      } catch (e) {
+        if (e.name !== 'AbortError') message.textContent = `Cannot open the showcase: ${reason(e)}.`;
+      }
+    };
+
+    const inUnits = bytes => bytes < 1e6 ? `${Math.ceil(bytes / 1e3)} kB` : `${(bytes / 1e6).toFixed(1)} MB`;
+    const showStatus = () => {
+      const { player, sizes } = clip;
+      if (player.buffering) {
+        status.value = `Loading, ${Math.floor(player.downloaded * 100)}% of ${inUnits(player.size)}`;
+        return;
+      }
+      if (player.frame === undefined) return;
+      status.value = `${inUnits(sizes[+player.original])}, frame ${player.frame + 1} of ${player.frameCount}`;
+    };
+    const clock = seconds => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+    /** Shows the position, how much has been played and how much has arrived. */
+    const showPosition = () => {
+      const { player } = clip;
+      if (!dragging && !player.seeking && player.frame !== undefined) timeline.value = player.frame;
+      const at = Number(timeline.value), arrived = player.framesReady, last = Number(timeline.max);
+      if (shown === (shown = `${at} ${arrived}`)) return;
+      const [now, end] = [at, player.frameCount].map(frame => clock(frame / player.fps));
+      time.textContent = `${now} / ${end}`;
+      timeline.setAttribute('aria-valuetext', `${now} of ${end}`);
+      // The knob's middle stays half its width away from both ends.
+      const place = part => `calc(8px + ${part} * (100% - 16px))`;
+      const [played, ready] = [place(at / last), arrived >= player.frameCount ? '100%' : place(arrived / last)];
+      timeline.style.setProperty('--track', `linear-gradient(to right, #f0ebe0 ${played}, #777981 ${played} ${ready}, #33363e ${ready})`);
+    };
+    timeline.oninput = () => {
+      const { player } = clip;
+      if (!dragging) {
+        [dragging, resume] = [true, !player.paused];
+        player.pause();
+      }
+      player.seek(Number(timeline.value));
+    };
+    // `change` alone is not enough: it does not come if the knob ends where it started.
+    for (const end of ['change', 'pointerup', 'pointercancel', 'blur']) timeline.addEventListener(end, () => {
+      if (dragging && resume) clip.player.play();
+      dragging = false;
+    });
+
+    play.onclick = () => {
+      const { player } = clip;
+      player.paused ? player.play() : player.pause();
+      play.textContent = player.paused ? toPlay : toPause;
+    };
+    sound.onclick = () => {
+      const { player } = clip;
+      // Without this, an iPhone's silent switch mutes the page's sound but not that of a video.
+      if (navigator.audioSession) navigator.audioSession.type = player.sound ? 'auto' : 'playback';
+      try { player.sound = !player.sound; } catch (e) { console.error(e); }
+    };
+    light.onclick = () => {
+      clip.player.lit = !clip.player.lit;
+      light.setAttribute('aria-pressed', clip.player.lit);
+    };
+    reset.onclick = () => { clip.turning = false; clip.player.resetView(); };
+    // The same clip without compression, on the same frame and from the same side. Only downloaded if asked for.
+    original.onclick = async () => {
+      const { player, sizes, control: { signal } } = clip;
+      try {
+        if (!sizes[1]) {
+          original.disabled = true;
+          sizes[1] = await addOriginal(player, 'clip/showcase/original.gltf', received => {
+            if (!signal.aborted) original.textContent = `Loading ${Math.round(received / 1e6)} MB`;
+          }, signal);
+          original.textContent = 'Uncompressed';
+          original.disabled = false;
+        }
+        player.original = !player.original;
+        original.setAttribute('aria-pressed', player.original);
+      } catch (e) {
+        if (signal.aborted) return; // another clip is on screen now
+        console.error(e);
+        original.textContent = 'Uncompressed copy unavailable';
+      }
+    };
+
+    const tick = now => {
+      requestAnimationFrame(tick);
+      if (!clip) return;
+      const { player } = clip;
+      if (clip.repairing) return;
+      if (clip.lost || player.lost) return void repair(clip);
+      try {
+        const [width, height] = pixels();
+        if (canvas.width !== width || canvas.height !== height) {
+          [canvas.width, canvas.height] = [width, height];
+          player.resize(width, height);
+        }
+        if (clip.turning && (!player.paused || player.frameCount < 2) && before) player.orbit(Math.min(now - before, 100) * 0.00015, 0);
+        before = now;
+        player.tick(now);
+        showStatus();
+        showPosition();
+        sound.disabled = !player.hasSound; // it can fail while playing
+        sound.setAttribute('aria-pressed', player.sound);
+      } catch (e) {
+        halt(e);
+      }
+    };
+    await openShowcase();
+    openButton.disabled = false;
+    requestAnimationFrame(tick);
+  } catch (e) { fail(e); }
+</script>
+</body>
+</html>

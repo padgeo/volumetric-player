@@ -1,0 +1,229 @@
+{
+  "accessors": [
+    {
+      "bufferView": 0,
+      "componentType": 5125,
+      "count": 18480,
+      "extensions": {
+        "MPEG_accessor_timed": {
+          "immutable": true,
+          "suggestedUpdateRate": 30.0
+        }
+      },
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 1,
+      "componentType": 5126,
+      "count": 3460,
+      "extensions": {
+        "MPEG_accessor_timed": {
+          "immutable": true,
+          "suggestedUpdateRate": 30.0
+        }
+      },
+      "type": "VEC2"
+    },
+    {
+      "bufferView": 2,
+      "componentType": 5126,
+      "count": 3460,
+      "extensions": {
+        "MPEG_accessor_timed": {
+          "immutable": true,
+          "suggestedUpdateRate": 30.0
+        }
+      },
+      "max": [
+        1.250673770904541,
+        0.9245415329933167,
+        1.2227931022644043
+      ],
+      "min": [
+        -1.2358551025390625,
+        -0.9236219525337219,
+        -1.2368717193603516
+      ],
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 3,
+      "componentType": 5126,
+      "count": 3460,
+      "extensions": {
+        "MPEG_accessor_timed": {
+          "immutable": true,
+          "suggestedUpdateRate": 30.0
+        }
+      },
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 4,
+      "componentType": 5121,
+      "count": 1179648,
+      "extensions": {
+        "MPEG_accessor_timed": {
+          "immutable": true,
+          "suggestedUpdateRate": 30.0
+        }
+      },
+      "normalized": true,
+      "type": "VEC4"
+    }
+  ],
+  "asset": {
+    "generator": "volumetric-player",
+    "version": "2.0"
+  },
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteLength": 73920,
+      "byteOffset": 64
+    },
+    {
+      "buffer": 0,
+      "byteLength": 27680,
+      "byteOffset": 73984
+    },
+    {
+      "buffer": 0,
+      "byteLength": 41520,
+      "byteOffset": 101664
+    },
+    {
+      "buffer": 0,
+      "byteLength": 41520,
+      "byteOffset": 143184
+    },
+    {
+      "buffer": 1,
+      "byteLength": 4718592
+    }
+  ],
+  "buffers": [
+    {
+      "byteLength": 184704,
+      "extensions": {
+        "MPEG_buffer_circular": {
+          "count": 4,
+          "media": 0,
+          "tracks": [
+            1
+          ]
+        }
+      }
+    },
+    {
+      "byteLength": 4718592,
+      "extensions": {
+        "MPEG_buffer_circular": {
+          "count": 4,
+          "media": 0,
+          "tracks": [
+            0
+          ]
+        }
+      }
+    }
+  ],
+  "extensions": {
+    "MPEG_media": {
+      "media": [
+        {
+          "alternatives": [
+            {
+              "mimeType": "video/matroska",
+              "tracks": [
+                {
+                  "codecs": "vp09.00.40.08",
+                  "track": "#track=1"
+                },
+                {
+                  "codecs": "opus",
+                  "track": "#track=2"
+                },
+                {
+                  "codecs": "D_VOLUMETRIC/GEOMETRY",
+                  "track": "#track=3"
+                }
+              ],
+              "uri": "clip.mkv"
+            }
+          ],
+          "loop": true,
+          "name": "clip"
+        }
+      ]
+    }
+  },
+  "extensionsRequired": [
+    "MPEG_accessor_timed",
+    "MPEG_buffer_circular",
+    "MPEG_media",
+    "MPEG_texture_video"
+  ],
+  "extensionsUsed": [
+    "MPEG_accessor_timed",
+    "MPEG_buffer_circular",
+    "MPEG_media",
+    "MPEG_texture_video"
+  ],
+  "materials": [
+    {
+      "doubleSided": true,
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 0
+        },
+        "metallicFactor": 0.0,
+        "roughnessFactor": 1.0
+      }
+    }
+  ],
+  "meshes": [
+    {
+      "extras": {
+        "boundingRadius": 1.4292207956314087
+      },
+      "primitives": [
+        {
+          "attributes": {
+            "NORMAL": 3,
+            "POSITION": 2,
+            "TEXCOORD_0": 1
+          },
+          "indices": 0,
+          "material": 0
+        }
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "mesh": 0,
+      "name": "Volumetric clip"
+    }
+  ],
+  "scene": 0,
+  "scenes": [
+    {
+      "nodes": [
+        0
+      ]
+    }
+  ],
+  "textures": [
+    {
+      "extensions": {
+        "MPEG_texture_video": {
+          "accessor": 4,
+          "format": "RGBA",
+          "height": 768,
+          "width": 1536
+        }
+      }
+    }
+  ]
+}
